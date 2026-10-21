@@ -5,11 +5,14 @@ services:
       dockerfile: Dockerfile
     env_file:
       - .env
+      - ../.env.minio
+    environment:
+      STORAGE_MONGO_URI: mongodb://mongodb:27017/storage-db?directConnection=true
+      STORAGE_MINIO_ENDPOINT: http://minio:9000
     networks:
       - memap-network
 
 networks:
   memap-network:
+    name: studymap_memap-network
     external: true
-
-
