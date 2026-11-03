@@ -1,4 +1,6 @@
 spring:
+  config:
+    import: "optional:file:.env[.properties]"
   application:
     name: storage-service
   boot:
@@ -15,7 +17,7 @@ spring:
     password: ${RABBITMQ_PASSWORD:admin}
   data:
     mongodb:
-      uri: ${STORAGE_MONGO_URI:mongodb://localhost:27017/storage_service}
+      uri: ${STORAGE_MONGO_URI:mongodb://localhost:27017/storage-db?directConnection=true}
   servlet:
     multipart:
       max-file-size: 1024MB
@@ -52,8 +54,8 @@ app:
       base-dir: /data/storage/files
     minio:
       endpoint: ${STORAGE_MINIO_ENDPOINT:http://localhost:9000}
-      access-key: ${STORAGE_MINIO_ACCESS_KEY:minioadmin}
-      secret-key: ${STORAGE_MINIO_SECRET_KEY:minioadmin}
+      access-key: ${MINIO_ROOT_USER:${STORAGE_MINIO_ACCESS_KEY:minioadmin}}
+      secret-key: ${MINIO_ROOT_PASSWORD:${STORAGE_MINIO_SECRET_KEY:minioadmin}}
       bucket-name: ${STORAGE_MINIO_BUCKET:memap-files}
 
 management:
