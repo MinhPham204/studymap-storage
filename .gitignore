@@ -53,6 +53,7 @@ openspec/
 CLAUDE.md
 CLAUDE.local.md
 AGENTS.md
+!/AGENTS.md
 GEMINI.md
 skills-lock.json
 
