@@ -12,6 +12,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.server.ResponseStatusException;
 
 @ControllerAdvice
 @Slf4j
@@ -101,6 +102,15 @@ public class GlobalExceptionHandler {
         .message(ErrorCode.FORBIDDEN.getMessage())
         .build();
     return ResponseEntity.status(ErrorCode.FORBIDDEN.getStatusCode()).body(apiResponse);
+  }
+
+  @ExceptionHandler(ResponseStatusException.class)
+  public ResponseEntity<ApiResponse> handleResponseStatusException(ResponseStatusException exception) {
+    ApiResponse apiResponse = ApiResponse.builder()
+        .code(exception.getStatusCode().value())
+        .message(exception.getReason())
+        .build();
+    return ResponseEntity.status(exception.getStatusCode()).body(apiResponse);
   }
 
   @ExceptionHandler(MaxUploadSizeExceededException.class)

@@ -7,6 +7,7 @@ import com.memap.storage.entity.FileMetadata;
 import com.memap.storage.model.RoadmapStorageUsageItem;
 import com.memap.storage.model.RoadmapStorageUsageSummary;
 import com.memap.storage.service.IFileService;
+import com.memap.storage.grpc.client.RoadmapGrpcClient;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -23,6 +24,9 @@ import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -39,6 +43,7 @@ import java.util.List;
 public class FileController {
 
     IFileService fileService;
+    RoadmapGrpcClient roadmapGrpcClient;
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "Upload a file", description = "Upload a file to storage with optional custom display name. Maximum file size is 1024MB.")
@@ -60,21 +65,25 @@ public class FileController {
     }
 
     @GetMapping("/{fileId}/download")
-    @Operation(summary = "Download a file", description = "Download a file by its ID with Content-Disposition: attachment (forces download). Requires authentication.")
+    @Operation(summary = "Download a file", description = "Downloads only after roadmap-service validates the current reference. Public Published resources may be downloaded anonymously.")
     @ApiResponses(value = {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "File downloaded successfully", content = @Content(mediaType = "application/octet-stream")),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Unauthenticated"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "File is outside the caller's current access scope"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "File not found")
     })
     public ResponseEntity<Resource> download(
-            @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId) {
+            @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId,
+            Authentication authentication) {
         FileMetadata metadata = fileService.getFileMetadata(fileId);
+        authorizeFile(metadata, authentication);
         Resource resource = fileService.download(fileId);
 
         String encodedFilename = URLEncoder.encode(metadata.getOriginalName(), StandardCharsets.UTF_8)
                 .replace("+", "%20");
 
         return ResponseEntity.ok()
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .contentType(MediaType.parseMediaType(metadata.getContentType()))
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         "attachment; filename=\"" + metadata.getOriginalName() + "\"; filename*=UTF-8''"
@@ -85,20 +94,24 @@ public class FileController {
     }
 
     @GetMapping("/{fileId}/access")
-    @Operation(summary = "Access a file", description = "Access a file by its ID for inline viewing (images, PDFs display in browser). This endpoint is public and does not require authentication.")
+    @Operation(summary = "Access a file", description = "Opens inline after roadmap-service validates the current reference. Anonymous access is allowed only for files in the current Published snapshot of a public roadmap.")
     @ApiResponses(value = {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "File accessed successfully"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "File is outside the caller's current access scope"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "File not found")
     })
     public ResponseEntity<Resource> access(
-            @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId) {
+            @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId,
+            Authentication authentication) {
         FileMetadata metadata = fileService.getFileMetadata(fileId);
+        authorizeFile(metadata, authentication);
         Resource resource = fileService.download(fileId);
 
         String encodedFilename = URLEncoder.encode(metadata.getOriginalName(), StandardCharsets.UTF_8)
                 .replace("+", "%20");
 
         return ResponseEntity.ok()
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .contentType(MediaType.parseMediaType(metadata.getContentType()))
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         "inline; filename=\"" + metadata.getOriginalName() + "\"; filename*=UTF-8''" + encodedFilename)
@@ -108,18 +121,41 @@ public class FileController {
     }
 
     @GetMapping("/{fileId}")
-    @Operation(summary = "Get file info", description = "Retrieve file metadata including name, size, content type, checksum, and download URL.")
+    @Operation(summary = "Get file info", description = "Retrieve file metadata only after current roadmap-reference authorization. Response is not cached.")
     @ApiResponses(value = {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "File info retrieved successfully", content = @Content(schema = @Schema(implementation = FileInfoResponse.class))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Unauthenticated"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "File is outside the caller's current access scope"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "File not found")
     })
-    public ApiResponse<FileInfoResponse> getInfo(
-            @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId) {
+    public ResponseEntity<ApiResponse<FileInfoResponse>> getInfo(
+            @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId,
+            Authentication authentication) {
+        authorizeFile(fileService.getFileMetadata(fileId), authentication);
         FileInfoResponse response = fileService.getInfo(fileId);
-        return ApiResponse.<FileInfoResponse>builder()
+        ApiResponse<FileInfoResponse> body = ApiResponse.<FileInfoResponse>builder()
                 .result(response)
                 .build();
+        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store").body(body);
+    }
+
+    private void authorizeFile(FileMetadata metadata, Authentication authentication) {
+        String userId = authentication == null || !authentication.isAuthenticated()
+                || "anonymousUser".equals(authentication.getPrincipal()) ? "" : authentication.getName();
+        if (!userId.isBlank() && userId.equals(metadata.getOwnerId())) return;
+        if (referenceRoadmapIds(metadata).stream().noneMatch(roadmapId ->
+                roadmapGrpcClient.canAccessRoadmapFile(roadmapId, metadata.getId(), userId).getAllowed())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "File access denied");
+        }
+    }
+
+    private List<String> referenceRoadmapIds(FileMetadata metadata) {
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+        if (metadata.getRoadmapId() != null && !metadata.getRoadmapId().isBlank()) ids.add(metadata.getRoadmapId());
+        if (metadata.getReferencedRoadmapIds() != null) {
+            metadata.getReferencedRoadmapIds().stream().filter(id -> id != null && !id.isBlank()).forEach(ids::add);
+        }
+        return List.copyOf(ids);
     }
 
     @GetMapping("/my-files")
@@ -145,6 +181,15 @@ public class FileController {
     })
     public ApiResponse<String> delete(
             @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId) {
+        FileMetadata metadata = fileService.getFileMetadata(fileId);
+        boolean referenced = referenceRoadmapIds(metadata).stream().anyMatch(roadmapId -> {
+            var reference = roadmapGrpcClient.canAccessRoadmapFile(roadmapId, metadata.getId(), "");
+            return !"NONE".equals(reference.getScope());
+        });
+        if (referenced) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "File is still referenced by Draft, Published, legacy roadmap content, or learning evidence");
+        }
         fileService.delete(fileId);
         return ApiResponse.<String>builder()
                 .result("File deleted successfully")

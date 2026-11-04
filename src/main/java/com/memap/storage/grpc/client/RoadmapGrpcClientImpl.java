@@ -3,6 +3,8 @@ package com.memap.storage.grpc.client;
 import com.memap.grpc.roadmap.RoadmapLookupServiceGrpc;
 import com.memap.grpc.roadmap.ValidateRoadmapStorageContextRequest;
 import com.memap.grpc.roadmap.ValidateRoadmapStorageContextResponse;
+import com.memap.grpc.roadmap.CanAccessRoadmapFileRequest;
+import com.memap.grpc.roadmap.CanAccessRoadmapFileResponse;
 import io.grpc.StatusRuntimeException;
 import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
@@ -68,6 +70,20 @@ public class RoadmapGrpcClientImpl implements RoadmapGrpcClient {
           exception.getMessage(),
           exception);
       return buildFallbackResponse(roadmapId, userId);
+    }
+  }
+
+  @Override
+  public CanAccessRoadmapFileResponse canAccessRoadmapFile(String roadmapId, String fileId, String userId) {
+    if (roadmapId == null || roadmapId.isBlank() || fileId == null || fileId.isBlank())
+      return CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).build();
+    try {
+      return roadmapStub.withDeadlineAfter(deadlineMs, TimeUnit.MILLISECONDS)
+          .canAccessRoadmapFile(CanAccessRoadmapFileRequest.newBuilder().setRoadmapId(roadmapId)
+              .setFileId(fileId).setUserId(userId == null ? "" : userId).build());
+    } catch (Exception exception) {
+      log.warn("Roadmap file access check failed closed for fileId={}: {}", fileId, exception.getMessage());
+      return CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).build();
     }
   }
 
