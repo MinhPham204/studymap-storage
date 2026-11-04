@@ -1,0 +1,106 @@
+package com.memap.storage.controller;
+
+import com.memap.storage.dto.response.FileInfoResponse;
+import com.memap.storage.entity.FileMetadata;
+import com.memap.storage.grpc.client.RoadmapGrpcClient;
+import com.memap.storage.service.IFileService;
+import com.memap.grpc.roadmap.CanAccessRoadmapFileResponse;
+import org.junit.jupiter.api.Test;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.core.io.ByteArrayResource;
+import java.nio.charset.StandardCharsets;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.*;
+
+class FileControllerPermissionTest {
+    private final IFileService files = mock(IFileService.class);
+    private final RoadmapGrpcClient roadmap = mock(RoadmapGrpcClient.class);
+    private final FileController controller = new FileController(files, roadmap);
+
+    @Test
+    void anonymousCanReadInfoOnlyWhenRoadmapServiceAllowsPublicPublishedReference() {
+        when(files.getFileMetadata("f1")).thenReturn(FileMetadata.builder().id("f1").roadmapId("r1").build());
+        when(roadmap.canAccessRoadmapFile("r1", "f1", "")).thenReturn(
+                CanAccessRoadmapFileResponse.newBuilder().setAllowed(true).setScope("PUBLISHED").build());
+        when(files.getInfo("f1")).thenReturn(FileInfoResponse.builder().fileId("f1").name("Lesson.pdf").build());
+
+        var response = controller.getInfo("f1", null);
+
+        assertThat(response.getBody().getResult().getFileId()).isEqualTo("f1");
+        assertThat(response.getHeaders().getCacheControl()).contains("no-store");
+        verify(roadmap).canAccessRoadmapFile("r1", "f1", "");
+    }
+
+    @Test
+    void deniedFileDoesNotReturnMetadata() {
+        when(files.getFileMetadata("f1")).thenReturn(FileMetadata.builder().id("f1").roadmapId("r1").build());
+        when(roadmap.canAccessRoadmapFile("r1", "f1", "guest")).thenReturn(
+                CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).build());
+        var guest = new UsernamePasswordAuthenticationToken("guest", "n/a", java.util.List.of());
+
+        assertThatThrownBy(() -> controller.getInfo("f1", guest))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(error -> ((ResponseStatusException) error).getStatusCode().value())
+                .isEqualTo(403);
+        verify(files, never()).getInfo("f1");
+    }
+
+    @Test
+    void deleteRefusesFilesReferencedByPublishedOrLearningEvidence() {
+        when(files.getFileMetadata("f1")).thenReturn(FileMetadata.builder().id("f1").roadmapId("r1").build());
+        when(roadmap.canAccessRoadmapFile("r1", "f1", "")).thenReturn(
+                CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).setScope("PUBLISHED").build());
+
+        assertThatThrownBy(() -> controller.delete("f1"))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(error -> ((ResponseStatusException) error).getStatusCode().value())
+                .isEqualTo(409);
+        verify(files, never()).delete("f1");
+    }
+
+    @Test
+    void publicPublishedScopeAllowsAnonymousDownloadAndInlineAccessWithoutCaching() {
+        FileMetadata metadata = FileMetadata.builder().id("f1").roadmapId("r1").originalName("lesson.pdf")
+                .contentType("application/pdf").size(6L).md5Checksum("abc").build();
+        when(files.getFileMetadata("f1")).thenReturn(metadata);
+        when(roadmap.canAccessRoadmapFile("r1", "f1", "")).thenReturn(
+                CanAccessRoadmapFileResponse.newBuilder().setAllowed(true).setScope("PUBLISHED").build());
+        when(files.download("f1")).thenReturn(new ByteArrayResource("lesson".getBytes(StandardCharsets.UTF_8)));
+
+        var download = controller.download("f1", null);
+        var preview = controller.access("f1", null);
+
+        assertThat(download.getStatusCode().value()).isEqualTo(200);
+        assertThat(download.getHeaders().getFirst("Content-Disposition")).contains("attachment");
+        assertThat(preview.getStatusCode().value()).isEqualTo(200);
+        assertThat(preview.getHeaders().getFirst("Content-Disposition")).contains("inline");
+        assertThat(preview.getHeaders().getCacheControl()).contains("no-store");
+    }
+
+    @Test
+    void accessAndDownloadBothRejectUnreferencedNonOwner() {
+        FileMetadata metadata = FileMetadata.builder().id("f1").roadmapId("r1").build();
+        when(files.getFileMetadata("f1")).thenReturn(metadata);
+        when(roadmap.canAccessRoadmapFile("r1", "f1", "guest")).thenReturn(
+                CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).setScope("NONE").build());
+        var guest = new UsernamePasswordAuthenticationToken("guest", "n/a", java.util.List.of());
+
+        assertThatThrownBy(() -> controller.access("f1", guest)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> controller.download("f1", guest)).isInstanceOf(ResponseStatusException.class);
+        verify(files, never()).download("f1");
+    }
+
+    @Test
+    void missingFileReturnsNotFoundBeforeRoadmapPermissionLookup() {
+        when(files.getFileMetadata("missing")).thenThrow(new ResponseStatusException(
+                org.springframework.http.HttpStatus.NOT_FOUND, "File not found"));
+        assertThatThrownBy(() -> controller.getInfo("missing", null))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(error -> ((ResponseStatusException) error).getStatusCode().value())
+                .isEqualTo(404);
+        verifyNoInteractions(roadmap);
+    }
+}

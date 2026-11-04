@@ -10,6 +10,8 @@ import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 @Document(collection = "file_metadata")
 @CompoundIndex(name = "idx_roadmapOwnerId_roadmapId", def = "{'roadmapOwnerId': 1, 'roadmapId': 1}")
@@ -41,6 +43,9 @@ public class FileMetadata {
 
   @Indexed
   String roadmapId;
+
+  @Builder.Default
+  List<String> referencedRoadmapIds = new ArrayList<>();
 
   @Indexed
   String roadmapOwnerId;

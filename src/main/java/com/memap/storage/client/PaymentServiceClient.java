@@ -4,12 +4,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
 @Slf4j
 @Component
 public class PaymentServiceClient {
 
-    private static final long FREE_STORAGE_BYTES = 1_073_741_824L; // 1GB fallback
     private static final String INTERNAL_API_KEY_HEADER = "X-Internal-Api-Key";
 
     private final RestClient restClient;
@@ -27,22 +27,23 @@ public class PaymentServiceClient {
     public long getMaxStoragePerRoadmap(String ownerId) {
         try {
             PlanLimitsResponse response = restClient.get()
-                    .uri("/api/v1/subscriptions/internal/plan-limits-for-user?userId={userId}", ownerId)
+                    .uri("/api/v1/internal/subscriptions/plan-limits-for-user?userId={userId}", ownerId)
                     .header(INTERNAL_API_KEY_HEADER, internalApiKey)
                     .retrieve()
                     .body(PlanLimitsResponse.class);
 
             if (response != null && response.data() != null) {
-                long limit = response.data().maxStoragePerRoadmap();
-                return limit > 0 ? limit : FREE_STORAGE_BYTES;
+                return Math.multiplyExact(response.data().storageGb(), 1_073_741_824L);
             }
-        } catch (Exception e) {
-            log.warn("Failed to fetch plan limits for ownerId={}, falling back to FREE limit: {}", ownerId, e.getMessage());
+            throw new IllegalStateException("Empty effective plan limits response from payment-service");
+        } catch (RestClientException | ArithmeticException e) {
+            log.warn("Could not retrieve effective storage entitlement for ownerId={} ({})",
+                    ownerId, e.getClass().getSimpleName());
+            throw new IllegalStateException("Cannot verify the current storage entitlement", e);
         }
-        return FREE_STORAGE_BYTES;
     }
 
     private record PlanLimitsResponse(int code, PlanLimits data) {}
 
-    private record PlanLimits(int maxRoadmaps, long maxStoragePerRoadmap) {}
+    private record PlanLimits(int storageGb) {}
 }

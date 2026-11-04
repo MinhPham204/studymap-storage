@@ -42,8 +42,7 @@ public class RoadmapStorageServiceImpl implements RoadmapStorageService {
         roadmapStorageRepository.saveAll(storages);
     }
 
-    private RoadmapStorage createRoadmapStorage(String roadmapId, String ownerId) {
-        long maxStorage = paymentServiceClient.getMaxStoragePerRoadmap(ownerId);
+    private RoadmapStorage createRoadmapStorage(String roadmapId, String ownerId, long maxStorage) {
         log.info("Creating RoadmapStorage for roadmapId={} ownerId={} maxStorage={}bytes", roadmapId, ownerId, maxStorage);
         RoadmapStorage storage = RoadmapStorage.builder()
                 .ownerId(ownerId)
@@ -57,9 +56,13 @@ public class RoadmapStorageServiceImpl implements RoadmapStorageService {
     @Override
     public void uploadRoadmapFile(MultipartFile file, String roadmapId, String ownerId) {
         Long fileSize = file.getSize();
+        long currentPlanLimit = paymentServiceClient.getMaxStoragePerRoadmap(ownerId);
 
         RoadmapStorage storage = roadmapStorageRepository.findByRoadmapId(roadmapId)
-                .orElseGet(() -> createRoadmapStorage(roadmapId, ownerId));
+                .orElseGet(() -> createRoadmapStorage(roadmapId, ownerId, currentPlanLimit));
+
+        // The payment-service entitlement is the current source of truth, including after downgrade.
+        storage.setMaxStorage(currentPlanLimit);
 
         long newUsedStorage = storage.getUsedStorage() + fileSize;
 
