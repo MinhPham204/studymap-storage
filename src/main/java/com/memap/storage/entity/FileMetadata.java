@@ -32,6 +32,9 @@ public class FileMetadata {
 
   String contentType;
 
+  /** Server-extracted MP4 movie duration; null means video tracking is unsupported. */
+  Long videoDurationMillis;
+
   Long size;
 
   String md5Checksum;

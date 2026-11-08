@@ -46,6 +46,7 @@ public class FileGrpcService extends FileLookupServiceGrpc.FileLookupServiceImpl
             .setDownloadUrl(defaultString(fileInfo.getDownloadUrl()))
             .setCreatedAt(fileInfo.getCreatedAt() != null ? fileInfo.getCreatedAt().toString() : "")
             .setOwnerId(defaultString(fileService.getFileMetadata(fileId).getOwnerId()));
+        responseBuilder.setVideoDurationMillis(fileInfo.getVideoDurationMillis() == null ? 0L : fileInfo.getVideoDurationMillis());
       }
 
       responseObserver.onNext(responseBuilder.build());
@@ -102,6 +103,7 @@ public class FileGrpcService extends FileLookupServiceGrpc.FileLookupServiceImpl
           .setDownloadUrl(defaultString(fileInfo.getDownloadUrl()))
           .setCreatedAt(fileInfo.getCreatedAt() != null ? fileInfo.getCreatedAt().toString() : "")
           .setOwnerId(defaultString(fileService.getFileMetadata(fileId).getOwnerId()))
+          .setVideoDurationMillis(fileInfo.getVideoDurationMillis() == null ? 0L : fileInfo.getVideoDurationMillis())
           .build());
     } catch (AppException exception) {
       log.debug("File metadata not found for fileId {}", fileId);

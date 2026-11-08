@@ -34,6 +34,9 @@ public interface IStorageBackend {
    */
   boolean delete(String storagePath);
 
+  /** Checks object presence without opening or modifying the stored bytes. */
+  boolean exists(String storagePath);
+
   /**
    * Initialize the storage backend.
    * Called on application startup to ensure storage is ready.

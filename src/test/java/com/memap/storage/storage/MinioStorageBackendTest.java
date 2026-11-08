@@ -5,10 +5,12 @@ import com.memap.storage.exception.AppException;
 import com.memap.storage.exception.ErrorCode;
 import io.minio.BucketExistsArgs;
 import io.minio.GetObjectArgs;
+import io.minio.GetObjectResponse;
 import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
+import io.minio.StatObjectArgs;
 import io.minio.errors.ErrorResponseException;
 import io.minio.messages.ErrorResponse;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,13 +24,13 @@ import org.springframework.core.io.Resource;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.lenient;
 
 @ExtendWith(MockitoExtension.class)
 class MinioStorageBackendTest {
@@ -51,7 +53,7 @@ class MinioStorageBackendTest {
     minioProps.setEndpoint("http://localhost:9000");
     minioProps.setAccessKey("minioadmin");
     minioProps.setSecretKey("minioadmin");
-    when(storageConfig.getMinio()).thenReturn(minioProps);
+    lenient().when(storageConfig.getMinio()).thenReturn(minioProps);
   }
 
   // ── init() ──────────────────────────────────────────────────────────────
@@ -119,11 +121,8 @@ class MinioStorageBackendTest {
 
   @Test
   void load_returnsResource_whenObjectExists() throws Exception {
-    when(minioClient.getObject(any(GetObjectArgs.class)))
-        .thenReturn(null); // MinioClient.getObject returns GetObjectResponse (InputStream subtype)
-    // Use a real stream to avoid NPE in InputStreamResource
-    ByteArrayInputStream stream = new ByteArrayInputStream("content".getBytes());
-    when(minioClient.getObject(any(GetObjectArgs.class))).thenAnswer(inv -> stream);
+    GetObjectResponse stream = mock(GetObjectResponse.class);
+    when(minioClient.getObject(any(GetObjectArgs.class))).thenReturn(stream);
 
     Resource resource = backend.load("2024/01/file.jpg");
 
@@ -163,5 +162,18 @@ class MinioStorageBackendTest {
     boolean result = backend.delete("2024/01/missing.jpg");
 
     assertThat(result).isFalse();
+  }
+
+  @Test
+  void existsReportsPresenceAndMissingObjectWithoutReadingBytes() throws Exception {
+    when(minioClient.statObject(any(StatObjectArgs.class))).thenReturn(null);
+    assertThat(backend.exists("2026/11/present.pdf")).isTrue();
+
+    ErrorResponse errorResponse = mock(ErrorResponse.class);
+    when(errorResponse.code()).thenReturn("NoSuchKey");
+    ErrorResponseException missing = new ErrorResponseException(errorResponse, null, null);
+    when(minioClient.statObject(any(StatObjectArgs.class))).thenThrow(missing);
+    assertThat(backend.exists("2026/11/missing.pdf")).isFalse();
+    verify(minioClient, times(2)).statObject(any(StatObjectArgs.class));
   }
 }

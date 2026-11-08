@@ -8,6 +8,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.memap.grpc.roadmap.RoadmapLookupServiceGrpc;
+import com.memap.grpc.roadmap.CanAccessRoadmapFileRequest;
+import com.memap.grpc.roadmap.CanAccessRoadmapFileResponse;
 import com.memap.grpc.roadmap.ValidateRoadmapStorageContextRequest;
 import com.memap.grpc.roadmap.ValidateRoadmapStorageContextResponse;
 import io.grpc.Status;
@@ -93,6 +95,18 @@ class RoadmapGrpcClientImplTest {
 
     assertFallbackResponse(response, "", "user-1");
     verify(roadmapStub, never()).withDeadlineAfter(eq(5000L), eq(TimeUnit.MILLISECONDS));
+  }
+
+  @Test
+  void fileReferenceTransportFailureIsMarkedUnverified() {
+    when(roadmapStub.withDeadlineAfter(5000L, TimeUnit.MILLISECONDS)).thenReturn(roadmapStub);
+    when(roadmapStub.canAccessRoadmapFile(any(CanAccessRoadmapFileRequest.class)))
+        .thenThrow(new StatusRuntimeException(Status.UNAVAILABLE));
+
+    CanAccessRoadmapFileResponse response = client.canAccessRoadmapFile("r1", "f1", "");
+
+    assertThat(response.getVerified()).isFalse();
+    assertThat(response.getScope()).isEqualTo("UNKNOWN");
   }
 
   private void assertFallbackResponse(

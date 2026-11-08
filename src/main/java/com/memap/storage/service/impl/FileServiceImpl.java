@@ -17,6 +17,7 @@ import com.memap.storage.service.IFileService;
 import com.memap.storage.service.RoadmapStorageService;
 import com.memap.storage.storage.IStorageBackend;
 import com.memap.storage.util.ChecksumUtil;
+import com.memap.storage.util.Mp4DurationReader;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
@@ -63,6 +64,8 @@ public class FileServiceImpl implements IFileService {
 
     // Validate roadmap context via gRPC when a roadmapId is provided
     String roadmapOwnerId = null;
+    String reservedPeriodId = null;
+    String quotaOperationId = java.util.UUID.randomUUID().toString();
     if (normalizedRoadmapId != null) {
       ValidateRoadmapStorageContextResponse grpcResponse = roadmapGrpcClient
           .validateRoadmapStorageContext(normalizedRoadmapId, currentUserId);
@@ -78,7 +81,8 @@ public class FileServiceImpl implements IFileService {
           : null;
       if(roadmapOwnerId != null) {
         // update roadmap storage
-        roadmapStorageService.uploadRoadmapFile(file, normalizedRoadmapId, roadmapOwnerId);
+        reservedPeriodId = roadmapStorageService.uploadRoadmapFile(file, normalizedRoadmapId, roadmapOwnerId,
+            quotaOperationId);
       }
     }
 
@@ -86,6 +90,8 @@ public class FileServiceImpl implements IFileService {
         ? customName
         : (file.getOriginalFilename() != null ? file.getOriginalFilename() : "unknown");
 
+    String storagePath = null;
+    try {
     String md5Checksum;
     try {
       md5Checksum = ChecksumUtil.computeMd5(file.getInputStream());
@@ -93,13 +99,23 @@ public class FileServiceImpl implements IFileService {
       throw new AppException(ErrorCode.FILE_UPLOAD_FAILED);
     }
 
-    String storagePath = storageBackend.store(file);
+    Long videoDurationMillis = null;
+    if ("video/mp4".equalsIgnoreCase(file.getContentType())) {
+      try (var input = file.getInputStream()) {
+        videoDurationMillis = Mp4DurationReader.readMillis(input);
+      } catch (IOException malformed) {
+        log.warn("MP4 duration could not be extracted for upload; video gate will be unavailable");
+      }
+    }
+
+    storagePath = storageBackend.store(file);
     String storedFilename = storagePath.substring(storagePath.lastIndexOf('/') + 1);
 
     FileMetadata metadata = new FileMetadata();
     metadata.setName(storedFilename);
     metadata.setOriginalName(originalName);
     metadata.setContentType(file.getContentType() != null ? file.getContentType() : "application/octet-stream");
+    metadata.setVideoDurationMillis(videoDurationMillis);
     metadata.setSize(file.getSize());
     metadata.setMd5Checksum(md5Checksum);
     metadata.setStoragePath(storagePath);
@@ -109,6 +125,9 @@ public class FileServiceImpl implements IFileService {
     metadata.setRoadmapAssetType(normalizedRoadmapAssetType);
 
     FileMetadata saved = fileMetadataRepository.save(metadata);
+    if (normalizedRoadmapId != null && roadmapOwnerId != null && reservedPeriodId != null) {
+      roadmapStorageService.commitRoadmapUpload(roadmapOwnerId, reservedPeriodId, quotaOperationId, file.getSize());
+    }
 
     String downloadUrl = buildDownloadUrl(saved.getId());
     log.info("File uploaded: {} (original name: {}) by user: {}. Download URL: {}",
@@ -119,11 +138,23 @@ public class FileServiceImpl implements IFileService {
         .name(saved.getName())
         .originalName(saved.getOriginalName())
         .contentType(saved.getContentType())
+        .videoDurationMillis(saved.getVideoDurationMillis())
         .size(saved.getSize())
         .md5Checksum(saved.getMd5Checksum())
         .downloadUrl(downloadUrl)
         .createdAt(saved.getCreatedAt())
         .build();
+    } catch (RuntimeException failure) {
+      if (storagePath != null) {
+        try { storageBackend.delete(storagePath); } catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+      }
+      if (normalizedRoadmapId != null && roadmapOwnerId != null) {
+        try { roadmapStorageService.rollbackFailedRoadmapUpload(file.getSize(), normalizedRoadmapId,
+            roadmapOwnerId, reservedPeriodId, quotaOperationId); }
+        catch (RuntimeException rollbackFailure) { failure.addSuppressed(rollbackFailure); }
+      }
+      throw failure;
+    }
   }
 
   @Override
@@ -290,6 +321,7 @@ public class FileServiceImpl implements IFileService {
         .name(metadata.getName())
         .originalName(metadata.getOriginalName())
         .contentType(metadata.getContentType())
+        .videoDurationMillis(metadata.getVideoDurationMillis())
         .size(metadata.getSize())
         .md5Checksum(metadata.getMd5Checksum())
         .downloadUrl(buildDownloadUrl(metadata.getId()))

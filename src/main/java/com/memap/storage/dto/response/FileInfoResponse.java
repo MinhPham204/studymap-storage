@@ -31,6 +31,8 @@ public class FileInfoResponse {
   @Schema(description = "MIME content type", example = "application/pdf")
   String contentType;
 
+  Long videoDurationMillis;
+
   @Schema(description = "File size in bytes", example = "1048576")
   Long size;
 
