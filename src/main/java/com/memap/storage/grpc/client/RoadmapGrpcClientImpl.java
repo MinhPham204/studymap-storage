@@ -76,14 +76,14 @@ public class RoadmapGrpcClientImpl implements RoadmapGrpcClient {
   @Override
   public CanAccessRoadmapFileResponse canAccessRoadmapFile(String roadmapId, String fileId, String userId) {
     if (roadmapId == null || roadmapId.isBlank() || fileId == null || fileId.isBlank())
-      return CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).build();
+      return CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).setScope("UNKNOWN").setVerified(false).build();
     try {
       return roadmapStub.withDeadlineAfter(deadlineMs, TimeUnit.MILLISECONDS)
           .canAccessRoadmapFile(CanAccessRoadmapFileRequest.newBuilder().setRoadmapId(roadmapId)
               .setFileId(fileId).setUserId(userId == null ? "" : userId).build());
     } catch (Exception exception) {
       log.warn("Roadmap file access check failed closed for fileId={}: {}", fileId, exception.getMessage());
-      return CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).build();
+      return CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).setScope("UNKNOWN").setVerified(false).build();
     }
   }
 

@@ -17,9 +17,11 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.net.MalformedURLException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.LocalDate;
 import java.util.UUID;
 
@@ -118,6 +120,21 @@ public class LocalStorageBackend implements IStorageBackend {
     } catch (MalformedURLException e) {
       log.error("Failed to load file: {}", storagePath, e);
       throw new AppException(ErrorCode.FILE_NOT_FOUND);
+    }
+  }
+
+  @Override
+  public boolean exists(String storagePath) {
+    Path basePath = Paths.get(storageConfig.getLocal().getBaseDir()).toAbsolutePath().normalize();
+    Path filePath = basePath.resolve(storagePath).normalize();
+    if (!filePath.startsWith(basePath)) throw new IllegalArgumentException("Storage path is outside the configured root");
+    try {
+      Files.readAttributes(filePath, BasicFileAttributes.class);
+      return true;
+    } catch (NoSuchFileException missing) {
+      return false;
+    } catch (IOException failure) {
+      throw new IllegalStateException("Storage object presence could not be checked", failure);
     }
   }
 

@@ -31,6 +31,15 @@ public class RoadmapStorage {
 
     Long maxStorage;
 
+    /** Bytes uploaded in the current paid period; deletion never decrements this counter. */
+    @Builder.Default
+    Long periodUploadedBytes = 0L;
+    String periodId;
+    Long periodUploadQuotaBytes;
+
+    /** Current bytes retained for compatibility with usedStorage and admin reporting. */
+    Long totalStoredBytes;
+
     @Builder.Default
     Integer fileCount = 0;
 

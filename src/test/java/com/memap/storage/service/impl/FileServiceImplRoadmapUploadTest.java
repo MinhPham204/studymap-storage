@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -20,6 +21,7 @@ import com.memap.storage.service.RoadmapStorageService;
 import com.memap.storage.storage.IStorageBackend;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -154,6 +156,29 @@ class FileServiceImplRoadmapUploadTest {
     fileService.upload(file, null);
 
     verify(roadmapGrpcClient, never()).validateRoadmapStorageContext(anyString(), anyString());
+  }
+
+  @Test
+  void upload_shouldReleasePeriodQuotaWhenChecksumReadFails() throws IOException {
+    MockMultipartFile file = new MockMultipartFile("file", "broken.pdf", "application/pdf", new byte[] { 1, 2, 3 }) {
+      @Override
+      public InputStream getInputStream() throws IOException {
+        throw new IOException("simulated stream failure");
+      }
+    };
+    when(roadmapGrpcClient.validateRoadmapStorageContext(ROADMAP_ID, USER_ID))
+        .thenReturn(allowedGrpcResponse(ROADMAP_ID, USER_ID, ROADMAP_OWNER_ID));
+    when(roadmapStorageService.uploadRoadmapFile(any(), anyString(), anyString(), anyString()))
+        .thenReturn("period-1");
+
+    assertThatThrownBy(() -> fileService.uploadForRoadmap(file, null, ROADMAP_ID, ASSET_TYPE))
+        .isInstanceOf(AppException.class)
+        .satisfies(ex -> assertThat(((AppException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.FILE_UPLOAD_FAILED));
+
+    verify(roadmapStorageService).rollbackFailedRoadmapUpload(eq(3L), eq(ROADMAP_ID), eq(ROADMAP_OWNER_ID),
+        eq("period-1"), anyString());
+    verify(storageBackend, never()).store(any());
   }
 
   // -------------------------------------------------------------------------

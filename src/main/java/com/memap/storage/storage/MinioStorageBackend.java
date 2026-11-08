@@ -9,6 +9,7 @@ import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
+import io.minio.StatObjectArgs;
 import io.minio.errors.ErrorResponseException;
 import jakarta.annotation.PostConstruct;
 import lombok.AccessLevel;
@@ -133,6 +134,21 @@ public class MinioStorageBackend implements IStorageBackend {
     } catch (Exception e) {
       log.error("Failed to delete file from MinIO: {}", storagePath, e);
       return false;
+    }
+  }
+
+  @Override
+  public boolean exists(String storagePath) {
+    String bucketName = storageConfig.getMinio().getBucketName();
+    try {
+      minioClient.statObject(StatObjectArgs.builder().bucket(bucketName).object(storagePath).build());
+      return true;
+    } catch (ErrorResponseException missing) {
+      String code = missing.errorResponse() == null ? "" : missing.errorResponse().code();
+      if ("NoSuchKey".equals(code) || "NoSuchObject".equals(code)) return false;
+      throw new IllegalStateException("MinIO object presence could not be checked", missing);
+    } catch (Exception failure) {
+      throw new IllegalStateException("MinIO object presence could not be checked", failure);
     }
   }
 }

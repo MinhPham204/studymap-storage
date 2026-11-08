@@ -47,6 +47,8 @@ app:
     base-url: ${PAYMENT_SERVICE_URL:http://localhost:8087/payment}
     internal-api-key: ${INTERNAL_API_KEY:}
   storage:
+    # 0 disables the aggregate retained-storage cap; upload-per-period remains enforced separately.
+    max-total-bytes: ${STORAGE_MAX_TOTAL_BYTES:0}
     internal-api-key: ${STORAGE_INTERNAL_API_KEY:changeme-local-dev-only}
     backend: minio
     download-url-prefix: ${STORAGE_BASE_URL:http://localhost:${server.port}${server.servlet.context-path}}
