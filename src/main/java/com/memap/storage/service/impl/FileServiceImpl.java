@@ -13,6 +13,7 @@ import com.memap.storage.model.RoadmapStorageUsageItem;
 import com.memap.storage.model.RoadmapStorageUsageSummary;
 import com.memap.storage.repository.FileMetadataRepository;
 import com.memap.storage.repository.RoadmapStorageRepository;
+import com.memap.storage.service.CommunityUploadPolicy;
 import com.memap.storage.service.IFileService;
 import com.memap.storage.service.RoadmapStorageService;
 import com.memap.storage.storage.IStorageBackend;
@@ -54,9 +55,16 @@ public class FileServiceImpl implements IFileService {
 
   @Override
   public FileUploadResponse upload(MultipartFile file, String customName, String roadmapId, String roadmapAssetType) {
+    return upload(file, customName, roadmapId, roadmapAssetType, null);
+  }
+
+  @Override
+  public FileUploadResponse upload(MultipartFile file, String customName, String roadmapId, String roadmapAssetType,
+      String purpose) {
     if (file.isEmpty()) {
       throw new AppException(ErrorCode.FILE_UPLOAD_FAILED);
     }
+    CommunityUploadPolicy.validate(file, roadmapId, purpose);
 
     String currentUserId = getCurrentUserId();
     String normalizedRoadmapId = StringUtils.hasText(roadmapId) ? roadmapId : null;
@@ -167,6 +175,12 @@ public class FileServiceImpl implements IFileService {
   public Resource download(String fileId) {
     FileMetadata metadata = getFileMetadata(fileId);
     return storageBackend.load(metadata.getStoragePath());
+  }
+
+  @Override
+  public Resource downloadRange(String fileId, long offset, long length) {
+    FileMetadata metadata = getFileMetadata(fileId);
+    return storageBackend.loadRange(metadata.getStoragePath(), offset, length);
   }
 
   @Override

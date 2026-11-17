@@ -70,8 +70,8 @@ class FileControllerPermissionTest {
                 CanAccessRoadmapFileResponse.newBuilder().setAllowed(true).setScope("PUBLISHED").build());
         when(files.download("f1")).thenReturn(new ByteArrayResource("lesson".getBytes(StandardCharsets.UTF_8)));
 
-        var download = controller.download("f1", null);
-        var preview = controller.access("f1", null);
+        var download = controller.download("f1", null, null);
+        var preview = controller.access("f1", null, null);
 
         assertThat(download.getStatusCode().value()).isEqualTo(200);
         assertThat(download.getHeaders().getFirst("Content-Disposition")).contains("attachment");
@@ -88,8 +88,8 @@ class FileControllerPermissionTest {
                 CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).setScope("NONE").build());
         var guest = new UsernamePasswordAuthenticationToken("guest", "n/a", java.util.List.of());
 
-        assertThatThrownBy(() -> controller.access("f1", guest)).isInstanceOf(ResponseStatusException.class);
-        assertThatThrownBy(() -> controller.download("f1", guest)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> controller.access("f1", guest, null)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> controller.download("f1", guest, null)).isInstanceOf(ResponseStatusException.class);
         verify(files, never()).download("f1");
     }
 
