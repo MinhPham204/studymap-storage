@@ -22,11 +22,13 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpRange;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.util.StringUtils;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -57,8 +59,11 @@ public class FileController {
             @Parameter(description = "File to upload", required = true) @RequestParam("file") MultipartFile file,
             @Parameter(description = "Custom display name for the file (optional)") @RequestParam(value = "customName", required = false) String customName,
             @Parameter(description = "Roadmap ID the file belongs to (optional)") @RequestParam(value = "roadmapId", required = false) String roadmapId,
-            @Parameter(description = "Asset type within the roadmap (optional, e.g. ROADMAP_IMAGE, NODE_RESOURCE)") @RequestParam(value = "roadmapAssetType", required = false) String roadmapAssetType) {
-        FileUploadResponse response = fileService.upload(file, customName, roadmapId, roadmapAssetType);
+            @Parameter(description = "Asset type within the roadmap (optional, e.g. ROADMAP_IMAGE, NODE_RESOURCE)") @RequestParam(value = "roadmapAssetType", required = false) String roadmapAssetType,
+            @Parameter(description = "Upload purpose (optional). COMMUNITY applies the Community media limits: png/jpeg/webp up to 5MB, mp4 up to 50MB, no roadmapId.") @RequestParam(value = "purpose", required = false) String purpose) {
+        FileUploadResponse response = StringUtils.hasText(purpose)
+                ? fileService.upload(file, customName, roadmapId, roadmapAssetType, purpose)
+                : fileService.upload(file, customName, roadmapId, roadmapAssetType);
         return ApiResponse.<FileUploadResponse>builder()
                 .result(response)
                 .build();
@@ -74,23 +79,11 @@ public class FileController {
     })
     public ResponseEntity<Resource> download(
             @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId,
-            Authentication authentication) {
+            Authentication authentication,
+            @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
         FileMetadata metadata = fileService.getFileMetadata(fileId);
         authorizeFile(metadata, authentication);
-        Resource resource = fileService.download(fileId);
-
-        String encodedFilename = URLEncoder.encode(metadata.getOriginalName(), StandardCharsets.UTF_8)
-                .replace("+", "%20");
-
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CACHE_CONTROL, "no-store")
-                .contentType(MediaType.parseMediaType(metadata.getContentType()))
-                .header(HttpHeaders.CONTENT_DISPOSITION,
-                        "attachment; filename=\"" + metadata.getOriginalName() + "\"; filename*=UTF-8''"
-                                + encodedFilename)
-                .header(HttpHeaders.CONTENT_LENGTH, String.valueOf(metadata.getSize()))
-                .header("Content-MD5", metadata.getMd5Checksum())
-                .body(resource);
+        return serve(metadata, "attachment", range, false);
     }
 
     @GetMapping("/{fileId}/access")
@@ -102,22 +95,65 @@ public class FileController {
     })
     public ResponseEntity<Resource> access(
             @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId,
-            Authentication authentication) {
+            Authentication authentication,
+            @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
         FileMetadata metadata = fileService.getFileMetadata(fileId);
         authorizeFile(metadata, authentication);
-        Resource resource = fileService.download(fileId);
+        return serve(metadata, "inline", range, true);
+    }
 
+    /**
+     * Sends the file, honouring a single byte range (206/416). Authorization has already run. A missing or
+     * unparsable Range header gets the whole file as before; only the first range of a multi-range request is served.
+     */
+    private ResponseEntity<Resource> serve(FileMetadata metadata, String disposition, String rangeHeader, boolean nosniff) {
         String encodedFilename = URLEncoder.encode(metadata.getOriginalName(), StandardCharsets.UTF_8)
                 .replace("+", "%20");
-
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+        String contentDisposition = disposition + "; filename=\"" + metadata.getOriginalName() + "\"; filename*=UTF-8''"
+                + encodedFilename;
+        long size = metadata.getSize() == null ? -1 : metadata.getSize();
+        List<HttpRange> ranges = List.of();
+        if (StringUtils.hasText(rangeHeader) && size > 0) {
+            try {
+                ranges = HttpRange.parseRanges(rangeHeader);
+            } catch (IllegalArgumentException invalid) {
+                ranges = List.of();
+            }
+        }
+        ResponseEntity.BodyBuilder builder;
+        Resource body;
+        if (ranges.isEmpty()) {
+            builder = ResponseEntity.ok().header(HttpHeaders.CONTENT_LENGTH, String.valueOf(metadata.getSize()))
+                    .header("Content-MD5", metadata.getMd5Checksum());
+            body = fileService.download(metadata.getId());
+        } else {
+            HttpRange range = ranges.get(0);
+            long start;
+            long end;
+            try {
+                start = range.getRangeStart(size);
+                end = range.getRangeEnd(size);
+            } catch (IllegalArgumentException unsatisfiable) {
+                start = size;
+                end = -1;
+            }
+            if (start >= size || end < start) {
+                return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                        .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                        .header(HttpHeaders.CONTENT_RANGE, "bytes */" + size).build();
+            }
+            builder = ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
+                    .header(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + size)
+                    .header(HttpHeaders.CONTENT_LENGTH, String.valueOf(end - start + 1));
+            body = fileService.downloadRange(metadata.getId(), start, end - start + 1);
+        }
+        builder.header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .header(HttpHeaders.ACCEPT_RANGES, "bytes")
                 .contentType(MediaType.parseMediaType(metadata.getContentType()))
-                .header(HttpHeaders.CONTENT_DISPOSITION,
-                        "inline; filename=\"" + metadata.getOriginalName() + "\"; filename*=UTF-8''" + encodedFilename)
-                .header(HttpHeaders.CONTENT_LENGTH, String.valueOf(metadata.getSize()))
-                .header("Content-MD5", metadata.getMd5Checksum())
-                .body(resource);
+                .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition);
+        if (nosniff) builder.header("X-Content-Type-Options", "nosniff");
+        return builder.body(body);
     }
 
     @GetMapping("/{fileId}")
@@ -143,8 +179,19 @@ public class FileController {
         String userId = authentication == null || !authentication.isAuthenticated()
                 || "anonymousUser".equals(authentication.getPrincipal()) ? "" : authentication.getName();
         if (!userId.isBlank() && userId.equals(metadata.getOwnerId())) return;
-        if (referenceRoadmapIds(metadata).stream().noneMatch(roadmapId ->
-                roadmapGrpcClient.canAccessRoadmapFile(roadmapId, metadata.getId(), userId).getAllowed())) {
+        List<String> roadmapIds = referenceRoadmapIds(metadata);
+        boolean allowed;
+        if (roadmapIds.isEmpty()) {
+            // No roadmap reference: only Community content the caller may see can still make the file readable.
+            boolean admin = authentication != null && authentication.getAuthorities().stream()
+                    .anyMatch(authority -> "ROLE_ADMIN".equals(authority.getAuthority()));
+            var community = roadmapGrpcClient.canAccessCommunityFile(metadata.getId(), userId, admin);
+            allowed = community != null && community.getAllowed() && community.getVerified();
+        } else {
+            allowed = roadmapIds.stream().anyMatch(roadmapId ->
+                    roadmapGrpcClient.canAccessRoadmapFile(roadmapId, metadata.getId(), userId).getAllowed());
+        }
+        if (!allowed) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "File access denied");
         }
     }

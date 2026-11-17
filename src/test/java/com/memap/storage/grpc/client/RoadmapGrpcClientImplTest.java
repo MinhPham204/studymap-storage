@@ -7,6 +7,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.memap.grpc.roadmap.CanAccessCommunityFileRequest;
 import com.memap.grpc.roadmap.RoadmapLookupServiceGrpc;
 import com.memap.grpc.roadmap.CanAccessRoadmapFileRequest;
 import com.memap.grpc.roadmap.CanAccessRoadmapFileResponse;
@@ -118,5 +119,32 @@ class RoadmapGrpcClientImplTest {
     assertThat(response.getFound()).isFalse();
     assertThat(response.getAllowed()).isFalse();
     assertThat(response.getRoadmapOwnerId()).isEmpty();
+  }
+  @Test
+  void communityFileAnswerIsPassedThroughWithTheCallerId() {
+    when(roadmapStub.withDeadlineAfter(5000L, TimeUnit.MILLISECONDS)).thenReturn(roadmapStub);
+    when(roadmapStub.canAccessCommunityFile(any(CanAccessCommunityFileRequest.class)))
+        .thenReturn(CanAccessRoadmapFileResponse.newBuilder().setAllowed(true).setVerified(true).setScope("COMMUNITY").build());
+
+    CanAccessRoadmapFileResponse response = client.canAccessCommunityFile("f1", null, false);
+
+    assertThat(response.getAllowed()).isTrue();
+    assertThat(response.getVerified()).isTrue();
+    verify(roadmapStub).canAccessCommunityFile(CanAccessCommunityFileRequest.newBuilder().setFileId("f1").setUserId("").build());
+  }
+
+  @Test
+  void communityFileCheckFailsClosedWhenTheRpcFailsOrTheFileIdIsBlank() {
+    when(roadmapStub.withDeadlineAfter(5000L, TimeUnit.MILLISECONDS)).thenReturn(roadmapStub);
+    when(roadmapStub.canAccessCommunityFile(any(CanAccessCommunityFileRequest.class)))
+        .thenThrow(new StatusRuntimeException(Status.UNAVAILABLE));
+
+    CanAccessRoadmapFileResponse failed = client.canAccessCommunityFile("f1", "u1", false);
+    assertThat(failed.getAllowed()).isFalse();
+    assertThat(failed.getVerified()).isFalse();
+
+    CanAccessRoadmapFileResponse blank = client.canAccessCommunityFile(" ", "u1", false);
+    assertThat(blank.getAllowed()).isFalse();
+    assertThat(blank.getVerified()).isFalse();
   }
 }

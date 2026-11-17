@@ -7,4 +7,7 @@ public interface RoadmapGrpcClient {
 
   ValidateRoadmapStorageContextResponse validateRoadmapStorageContext(String roadmapId, String userId);
   CanAccessRoadmapFileResponse canAccessRoadmapFile(String roadmapId, String fileId, String userId);
+
+  /** Community posts or replies the caller may see reference this file. Any failure answers allowed=false. */
+  CanAccessRoadmapFileResponse canAccessCommunityFile(String fileId, String userId, boolean moderator);
 }

@@ -36,6 +36,10 @@ public interface IFileService {
    */
   FileUploadResponse upload(MultipartFile file, String customName, String roadmapId, String roadmapAssetType);
 
+  /** Same as above with an optional purpose (only COMMUNITY is defined); a blank purpose changes nothing. */
+  FileUploadResponse upload(MultipartFile file, String customName, String roadmapId, String roadmapAssetType,
+      String purpose);
+
   /**
    * Upload a file scoped to a specific roadmap.
    * Validates roadmap existence and caller's access via gRPC.
@@ -56,6 +60,9 @@ public interface IFileService {
    * @return the file resource
    */
   Resource download(String fileId);
+
+  /** Reads only bytes [offset, offset + length) of the file. */
+  Resource downloadRange(String fileId, long offset, long length);
 
   /**
    * Get file metadata by ID.

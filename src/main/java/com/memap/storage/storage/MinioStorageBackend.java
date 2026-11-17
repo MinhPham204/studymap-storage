@@ -115,6 +115,27 @@ public class MinioStorageBackend implements IStorageBackend {
   }
 
   @Override
+  public Resource loadRange(String storagePath, long offset, long length) {
+    String bucketName = storageConfig.getMinio().getBucketName();
+    try {
+      InputStream inputStream = minioClient.getObject(
+          GetObjectArgs.builder()
+              .bucket(bucketName)
+              .object(storagePath)
+              .offset(offset)
+              .length(length)
+              .build());
+      return new InputStreamResource(inputStream);
+    } catch (ErrorResponseException e) {
+      log.error("MinIO error loading range of file: {}", storagePath, e);
+      throw new AppException(ErrorCode.FILE_NOT_FOUND);
+    } catch (Exception e) {
+      log.error("Failed to load range of file from MinIO: {}", storagePath, e);
+      throw new AppException(ErrorCode.FILE_NOT_FOUND);
+    }
+  }
+
+  @Override
   public boolean delete(String storagePath) {
     String bucketName = storageConfig.getMinio().getBucketName();
     try {
