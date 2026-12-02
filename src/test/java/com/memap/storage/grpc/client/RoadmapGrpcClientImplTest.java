@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import com.memap.grpc.roadmap.CanAccessCommunityFileRequest;
 import com.memap.grpc.roadmap.RoadmapLookupServiceGrpc;
 import com.memap.grpc.roadmap.CanAccessRoadmapFileRequest;
+import com.memap.grpc.roadmap.CanAccessQuizAttemptFileRequest;
 import com.memap.grpc.roadmap.CanAccessRoadmapFileResponse;
 import com.memap.grpc.roadmap.ValidateRoadmapStorageContextRequest;
 import com.memap.grpc.roadmap.ValidateRoadmapStorageContextResponse;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
@@ -34,6 +36,7 @@ class RoadmapGrpcClientImplTest {
   void setUp() {
     client = new RoadmapGrpcClientImpl(5000L);
     client.setRoadmapStub(roadmapStub);
+    Mockito.lenient().when(roadmapStub.withWaitForReady()).thenReturn(roadmapStub);
   }
 
   @Test
@@ -146,5 +149,34 @@ class RoadmapGrpcClientImplTest {
     CanAccessRoadmapFileResponse blank = client.canAccessCommunityFile(" ", "u1", false);
     assertThat(blank.getAllowed()).isFalse();
     assertThat(blank.getVerified()).isFalse();
+  }
+
+  @Test
+  void quizAttemptFileCheckPassesTheAttemptFileAndLearnerToRoadmap() {
+    CanAccessRoadmapFileResponse allowed = CanAccessRoadmapFileResponse.newBuilder()
+        .setAllowed(true).setVerified(true).setScope("QUIZ_ATTEMPT").build();
+    when(roadmapStub.withDeadlineAfter(5000L, TimeUnit.MILLISECONDS)).thenReturn(roadmapStub);
+    when(roadmapStub.canAccessQuizAttemptFile(any(CanAccessQuizAttemptFileRequest.class))).thenReturn(allowed);
+
+    CanAccessRoadmapFileResponse response = client.canAccessQuizAttemptFile("attempt-1", "image-1", "student-1");
+
+    assertThat(response).isEqualTo(allowed);
+    verify(roadmapStub).canAccessQuizAttemptFile(CanAccessQuizAttemptFileRequest.newBuilder()
+        .setAttemptId("attempt-1").setFileId("image-1").setUserId("student-1").build());
+  }
+
+  @Test
+  void quizAttemptFileCheckFailsClosedOnBlankInputOrRpcFailure() {
+    CanAccessRoadmapFileResponse blank = client.canAccessQuizAttemptFile(" ", "image-1", "student-1");
+    assertThat(blank.getAllowed()).isFalse();
+    assertThat(blank.getVerified()).isFalse();
+    verify(roadmapStub, never()).withDeadlineAfter(eq(5000L), eq(TimeUnit.MILLISECONDS));
+
+    when(roadmapStub.withDeadlineAfter(5000L, TimeUnit.MILLISECONDS)).thenReturn(roadmapStub);
+    when(roadmapStub.canAccessQuizAttemptFile(any(CanAccessQuizAttemptFileRequest.class)))
+        .thenThrow(new StatusRuntimeException(Status.UNAVAILABLE));
+    CanAccessRoadmapFileResponse failed = client.canAccessQuizAttemptFile("attempt-1", "image-1", "student-1");
+    assertThat(failed.getAllowed()).isFalse();
+    assertThat(failed.getVerified()).isFalse();
   }
 }

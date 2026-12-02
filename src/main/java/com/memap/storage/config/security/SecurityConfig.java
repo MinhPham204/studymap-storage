@@ -1,6 +1,7 @@
 package com.memap.storage.config.security;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -9,6 +10,8 @@ import org.springframework.security.config.annotation.web.configuration.EnableWe
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
+import jakarta.servlet.http.Cookie;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.util.matcher.RegexRequestMatcher;
@@ -26,6 +29,9 @@ import java.util.List;
 @EnableMethodSecurity
 @RequiredArgsConstructor
 public class SecurityConfig {
+  @Value("${app.storage.cors-allowed-origins}")
+  private String corsAllowedOrigins;
+
   private static final String[] PUBLIC_ENDPOINTS = {
       "/actuator/**",
       "/v3/api-docs",
@@ -41,6 +47,7 @@ public class SecurityConfig {
   private final CustomAuthoritiesConverter customAuthoritiesConverter;
   private final JwtAuthenticationEntryPoint jwtAuthenticationEntryPoint;
   private final InternalApiKeyFilter internalApiKeyFilter;
+  private final MediaTokenService mediaTokenService;
 
   @Bean
   public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
@@ -56,6 +63,7 @@ public class SecurityConfig {
             .anyRequest().authenticated())
         .addFilterBefore(internalApiKeyFilter, UsernamePasswordAuthenticationFilter.class)
         .oauth2ResourceServer(oauth2 -> oauth2
+            .bearerTokenResolver(bearerTokenResolver())
             .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter()))
             .authenticationEntryPoint(jwtAuthenticationEntryPoint))
         .exceptionHandling(exception -> exception
@@ -66,7 +74,37 @@ public class SecurityConfig {
 
   @Bean
   public JwtDecoder jwtDecoder() {
-    return new TrustedGatewayJwtDecoder();
+    return new TrustedGatewayJwtDecoder(mediaTokenService);
+  }
+
+  @Bean
+  public BearerTokenResolver bearerTokenResolver() {
+    return request -> {
+      String authorization = request.getHeader("Authorization");
+      boolean mediaRoute = "GET".equals(request.getMethod())
+          && request.getServletPath().matches("/file/[^/]+/access");
+      if (authorization != null && authorization.startsWith("Bearer ")) {
+        String token = authorization.substring(7);
+        if (!isMediaToken(token) || mediaRoute) return token;
+        return null;
+      }
+      if (!mediaRoute) return null;
+      if (request.getCookies() == null) return null;
+      for (Cookie cookie : request.getCookies()) {
+        if ("media_token".equals(cookie.getName()) && cookie.getValue() != null && !cookie.getValue().isBlank())
+          return cookie.getValue();
+      }
+      return null;
+    };
+  }
+
+  private boolean isMediaToken(String token) {
+    try {
+      return "media".equals(com.nimbusds.jwt.SignedJWT.parse(token)
+          .getJWTClaimsSet().getStringClaim("purpose"));
+    } catch (Exception ignored) {
+      return false;
+    }
   }
 
   @Bean
@@ -79,8 +117,8 @@ public class SecurityConfig {
   @Bean
   public CorsConfigurationSource corsConfigurationSource() {
     CorsConfiguration configuration = new CorsConfiguration();
-    // Allow all origins — CORS is enforced at the API Gateway level
-    configuration.setAllowedOriginPatterns(List.of("*"));
+    configuration.setAllowedOrigins(Arrays.stream(corsAllowedOrigins.split(","))
+        .map(String::trim).filter(origin -> !origin.isEmpty()).toList());
     configuration.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"));
     configuration.setAllowedHeaders(List.of("*"));
     configuration.setAllowCredentials(true);

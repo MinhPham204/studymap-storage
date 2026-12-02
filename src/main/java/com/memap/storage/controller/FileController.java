@@ -7,6 +7,7 @@ import com.memap.storage.entity.FileMetadata;
 import com.memap.storage.model.RoadmapStorageUsageItem;
 import com.memap.storage.model.RoadmapStorageUsageSummary;
 import com.memap.storage.service.IFileService;
+import com.memap.storage.config.security.MediaTokenService;
 import com.memap.storage.grpc.client.RoadmapGrpcClient;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -17,6 +18,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -27,6 +29,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
+import org.springframework.http.ResponseCookie;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.util.StringUtils;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -39,13 +42,19 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/file")
-@RequiredArgsConstructor
+@RequiredArgsConstructor(onConstructor_ = @Autowired)
 @FieldDefaults(level = AccessLevel.PRIVATE, makeFinal = true)
 @Tag(name = "File", description = "File upload, download, and management APIs")
 public class FileController {
 
     IFileService fileService;
     RoadmapGrpcClient roadmapGrpcClient;
+    MediaTokenService mediaTokenService;
+
+    /** Kept for existing lightweight controller tests that don't exercise media authentication. */
+    public FileController(IFileService fileService, RoadmapGrpcClient roadmapGrpcClient) {
+        this(fileService, roadmapGrpcClient, null);
+    }
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "Upload a file", description = "Upload a file to storage with optional custom display name. Maximum file size is 1024MB.")
@@ -80,10 +89,15 @@ public class FileController {
     public ResponseEntity<Resource> download(
             @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId,
             Authentication authentication,
+            @RequestParam(value = "attemptId", required = false) String attemptId,
             @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
         FileMetadata metadata = fileService.getFileMetadata(fileId);
-        authorizeFile(metadata, authentication);
+        authorizeFile(metadata, authentication, attemptId);
         return serve(metadata, "attachment", range, false);
+    }
+
+    public ResponseEntity<Resource> download(String fileId, Authentication authentication, String range) {
+        return download(fileId, authentication, null, range);
     }
 
     @GetMapping("/{fileId}/access")
@@ -96,10 +110,27 @@ public class FileController {
     public ResponseEntity<Resource> access(
             @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId,
             Authentication authentication,
+            @RequestParam(value = "attemptId", required = false) String attemptId,
             @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
         FileMetadata metadata = fileService.getFileMetadata(fileId);
-        authorizeFile(metadata, authentication);
+        authorizeFile(metadata, authentication, attemptId);
         return serve(metadata, "inline", range, true);
+    }
+
+    public ResponseEntity<Resource> access(String fileId, Authentication authentication, String range) {
+        return access(fileId, authentication, null, range);
+    }
+
+    @PostMapping("/{fileId}/media-cookie")
+    @PreAuthorize("isAuthenticated()")
+    @Operation(summary = "Issue a short-lived media cookie", description = "Sets a file-scoped HttpOnly cookie for native video Range requests after current file authorization.")
+    public ResponseEntity<Void> issueMediaCookie(@PathVariable String fileId, Authentication authentication) {
+        FileMetadata metadata = fileService.getFileMetadata(fileId);
+        authorizeFile(metadata, authentication);
+        boolean admin = authentication.getAuthorities().stream()
+                .anyMatch(authority -> "ROLE_ADMIN".equals(authority.getAuthority()));
+        ResponseCookie cookie = mediaTokenService.cookie(authentication.getName(), fileId, admin, "/storage");
+        return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, cookie.toString()).build();
     }
 
     /**
@@ -176,9 +207,24 @@ public class FileController {
     }
 
     private void authorizeFile(FileMetadata metadata, Authentication authentication) {
+        authorizeFile(metadata, authentication, null);
+    }
+
+    private void authorizeFile(FileMetadata metadata, Authentication authentication, String attemptId) {
+        if (authentication != null && authentication.getPrincipal() instanceof org.springframework.security.oauth2.jwt.Jwt jwt
+                && "media".equals(jwt.getClaimAsString("purpose"))
+                && !metadata.getId().equals(jwt.getClaimAsString("file_id"))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Media token is not valid for this file");
+        }
         String userId = authentication == null || !authentication.isAuthenticated()
                 || "anonymousUser".equals(authentication.getPrincipal()) ? "" : authentication.getName();
         if (!userId.isBlank() && userId.equals(metadata.getOwnerId())) return;
+        boolean attemptAuthorizationUnverified = false;
+        if (StringUtils.hasText(attemptId) && !userId.isBlank()) {
+            var attemptAccess = roadmapGrpcClient.canAccessQuizAttemptFile(attemptId, metadata.getId(), userId);
+            if (attemptAccess != null && attemptAccess.getVerified() && attemptAccess.getAllowed()) return;
+            attemptAuthorizationUnverified = attemptAccess == null || !attemptAccess.getVerified();
+        }
         List<String> roadmapIds = referenceRoadmapIds(metadata);
         boolean allowed;
         if (roadmapIds.isEmpty()) {
@@ -187,9 +233,28 @@ public class FileController {
                     .anyMatch(authority -> "ROLE_ADMIN".equals(authority.getAuthority()));
             var community = roadmapGrpcClient.canAccessCommunityFile(metadata.getId(), userId, admin);
             allowed = community != null && community.getAllowed() && community.getVerified();
+            if (community == null || !community.getVerified()) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "File authorization service is temporarily unavailable");
+            }
+            if (!allowed && attemptAuthorizationUnverified) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "Quiz attempt authorization is temporarily unavailable");
+            }
         } else {
-            allowed = roadmapIds.stream().anyMatch(roadmapId ->
-                    roadmapGrpcClient.canAccessRoadmapFile(roadmapId, metadata.getId(), userId).getAllowed());
+            boolean verified = false;
+            allowed = false;
+            for (String roadmapId : roadmapIds) {
+                var reference = roadmapGrpcClient.canAccessRoadmapFile(roadmapId, metadata.getId(), userId);
+                if (reference != null && reference.getVerified()) {
+                    verified = true;
+                    allowed |= reference.getAllowed();
+                }
+            }
+            if (!allowed && (!verified || attemptAuthorizationUnverified)) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "File authorization service is temporarily unavailable");
+            }
         }
         if (!allowed) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "File access denied");
