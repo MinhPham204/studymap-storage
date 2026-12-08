@@ -110,7 +110,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build sto
 docker compose -f docker-compose.yml -f docker-compose.dev.yml logs --tail 100 storage-service
 ```
 
-See [StudyMap setup](https://github.com/MinhPham204/StudyMap#readme). Root MinIO has `pull_policy: never`, so its image must already exist locally. Roadmap gRPC must be reachable for roadmap-attributed operations.
+See [StudyMap setup](https://github.com/MinhPham204/studymap-platform#readme). Root MinIO has `pull_policy: never`, so its image must already exist locally. Roadmap gRPC must be reachable for roadmap-attributed operations.
 
 For a host-run process, use Java 21 and localhost addresses/credentials in `.env`, then from this repository directory:
 
@@ -142,7 +142,7 @@ Tests include mocked MinIO/gRPC/upload behavior, model tests, a MongoDB reposito
 
 [notify-studymap.yml](.github/workflows/notify-studymap.yml) sends `storage-service-main-updated` on `main` pushes/manual runs when `STUDYMAP_DISPATCH_TOKEN` is configured, otherwise warns/skips. StudyMap's published updater tracks Storage `main` on its default branch with 15-minute scheduled checks and manual runs.
 
-[Storage main](https://github.com/MinhPham204/storage-service/tree/main) opens the branch directly; StudyMap submodule entries open recorded commits.
+[Storage main](https://github.com/MinhPham204/studymap-storage/tree/main) opens the branch directly; StudyMap submodule entries open recorded commits.
 # Roadmap node file access (A3)
 
 GET requests for a UUID file path are forwarded to the controller's per-request `CanAccessRoadmapFile` gRPC check. Storage owns bytes and file metadata; roadmap-service verifies that `fileId` is referenced by the current Draft/Published snapshot, assignment evidence, the requesting roadmap editor/viewer, current allocation membership, or public Published scope. Service lookup failure denies access. File access/download/info responses use `Cache-Control: no-store` so a public-to-private scope change is checked on the next request. The upload and internal storage routes keep their existing authentication requirements.
