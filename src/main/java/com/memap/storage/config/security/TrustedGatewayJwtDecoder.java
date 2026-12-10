@@ -12,10 +12,19 @@ import java.util.Map;
 
 public class TrustedGatewayJwtDecoder implements JwtDecoder {
 
+  private final MediaTokenService mediaTokenService;
+
+  public TrustedGatewayJwtDecoder(MediaTokenService mediaTokenService) {
+    this.mediaTokenService = mediaTokenService;
+  }
+
   @Override
   public Jwt decode(String token) throws BadJwtException {
     try {
       SignedJWT signedJWT = SignedJWT.parse(token);
+      if (com.nimbusds.jose.JWSAlgorithm.HS256.equals(signedJWT.getHeader().getAlgorithm())) {
+        return mediaTokenService.decode(token);
+      }
       Map<String, Object> headers = signedJWT.getHeader().toJSONObject();
       Map<String, Object> claims = new LinkedHashMap<>(signedJWT.getJWTClaimsSet().getClaims());
       // Spring Security 6.5+ requires timestamp claims as Instant, not Date
