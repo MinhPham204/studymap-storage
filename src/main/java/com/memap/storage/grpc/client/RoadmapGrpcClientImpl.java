@@ -6,8 +6,11 @@ import com.memap.grpc.roadmap.ValidateRoadmapStorageContextResponse;
 import com.memap.grpc.roadmap.CanAccessCommunityFileRequest;
 import com.memap.grpc.roadmap.CanAccessRoadmapFileRequest;
 import com.memap.grpc.roadmap.CanAccessQuizAttemptFileRequest;
+import com.memap.grpc.roadmap.CanAccessAssignmentSubmissionFileRequest;
 import com.memap.grpc.roadmap.CanAccessRoadmapFileResponse;
 import io.grpc.StatusRuntimeException;
+import com.memap.storage.exception.AppException;
+import com.memap.storage.exception.ErrorCode;
 import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
 import net.devh.boot.grpc.client.inject.GrpcClient;
@@ -26,7 +29,7 @@ public class RoadmapGrpcClientImpl implements RoadmapGrpcClient {
     this.deadlineMs = deadlineMs;
   }
 
-  @GrpcClient("roadmap-service")
+  @GrpcClient(value = "roadmap-service", interceptors = com.memap.storage.grpc.config.GrpcCorrelationClientInterceptor.class)
   void setRoadmapStub(RoadmapLookupServiceGrpc.RoadmapLookupServiceBlockingStub roadmapStub) {
     this.roadmapStub = roadmapStub;
   }
@@ -38,6 +41,7 @@ public class RoadmapGrpcClientImpl implements RoadmapGrpcClient {
     if (roadmapId == null || roadmapId.isBlank() || userId == null || userId.isBlank()) {
       return buildFallbackResponse(roadmapId, userId);
     }
+    if (roadmapStub == null) throw new AppException(ErrorCode.ROADMAP_SERVICE_UNAVAILABLE);
 
     try {
       ValidateRoadmapStorageContextRequest request = ValidateRoadmapStorageContextRequest.newBuilder()
@@ -64,7 +68,7 @@ public class RoadmapGrpcClientImpl implements RoadmapGrpcClient {
           userId,
           exception.getStatus().getCode(),
           exception.getStatus().getDescription());
-      return buildFallbackResponse(roadmapId, userId);
+      throw new AppException(ErrorCode.ROADMAP_SERVICE_UNAVAILABLE);
     } catch (Exception exception) {
       log.error(
           "Unexpected error in validateRoadmapStorageContext for roadmapId={} userId={}: {}",
@@ -72,7 +76,7 @@ public class RoadmapGrpcClientImpl implements RoadmapGrpcClient {
           userId,
           exception.getMessage(),
           exception);
-      return buildFallbackResponse(roadmapId, userId);
+      throw new AppException(ErrorCode.ROADMAP_SERVICE_UNAVAILABLE);
     }
   }
 
@@ -81,7 +85,7 @@ public class RoadmapGrpcClientImpl implements RoadmapGrpcClient {
     if (roadmapId == null || roadmapId.isBlank() || fileId == null || fileId.isBlank())
       return CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).setScope("UNKNOWN").setVerified(false).build();
     try {
-      return roadmapStub.withDeadlineAfter(deadlineMs, TimeUnit.MILLISECONDS)
+      return roadmapStub.withWaitForReady().withDeadlineAfter(deadlineMs, TimeUnit.MILLISECONDS)
           .canAccessRoadmapFile(CanAccessRoadmapFileRequest.newBuilder().setRoadmapId(roadmapId)
               .setFileId(fileId).setUserId(userId == null ? "" : userId).build());
     } catch (Exception exception) {
@@ -100,6 +104,22 @@ public class RoadmapGrpcClientImpl implements RoadmapGrpcClient {
               .setFileId(fileId).setUserId(userId).build());
     } catch (Exception exception) {
       logRpcFailure("canAccessQuizAttemptFile", exception, "attemptId=" + attemptId + " fileId=" + fileId);
+      return CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).setScope("UNKNOWN").setVerified(false).build();
+    }
+  }
+
+  @Override
+  public CanAccessRoadmapFileResponse canAccessAssignmentSubmissionFile(String submissionId, String fileId, String userId) {
+    if (submissionId == null || submissionId.isBlank() || fileId == null || fileId.isBlank()
+        || userId == null || userId.isBlank())
+      return CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).setScope("UNKNOWN").setVerified(false).build();
+    try {
+      return roadmapStub.withWaitForReady().withDeadlineAfter(deadlineMs, TimeUnit.MILLISECONDS)
+          .canAccessAssignmentSubmissionFile(CanAccessAssignmentSubmissionFileRequest.newBuilder()
+              .setSubmissionId(submissionId).setFileId(fileId).setUserId(userId).build());
+    } catch (Exception exception) {
+      logRpcFailure("canAccessAssignmentSubmissionFile", exception,
+          "submissionId=" + submissionId + " fileId=" + fileId);
       return CanAccessRoadmapFileResponse.newBuilder().setAllowed(false).setScope("UNKNOWN").setVerified(false).build();
     }
   }

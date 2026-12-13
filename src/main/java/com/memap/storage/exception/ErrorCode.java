@@ -35,10 +35,14 @@ public enum ErrorCode {
   STORAGE_QUOTA_EXCEEDED(4204, "Storage quota exceeded", HttpStatus.BAD_REQUEST),
   STORAGE_ERROR(4205, "Storage error", HttpStatus.INTERNAL_SERVER_ERROR),
   FILE_PURPOSE_REJECTED(4206, "File purpose rejected", HttpStatus.BAD_REQUEST),
+  INVALID_PDF_DOCUMENT(4207, "PDF is invalid, has no pages, or requires a password", HttpStatus.BAD_REQUEST),
+  STORAGE_BACKEND_UNAVAILABLE(4208, "Storage backend is temporarily unavailable", HttpStatus.SERVICE_UNAVAILABLE),
+  INVALID_STORAGE_KEY(4209, "Storage object key is invalid", HttpStatus.BAD_REQUEST),
 
   // Roadmap Storage error(4300-)
   ROADMAP_STORAGE_NOT_FOUND(4300, "Roadmap storage not found", HttpStatus.NOT_FOUND),
-  STORAGE_LIMIT_EXCEEDED(4301, "Roadmap storage limit exceeded", HttpStatus.BAD_REQUEST);
+  STORAGE_LIMIT_EXCEEDED(4301, "Roadmap storage limit exceeded", HttpStatus.BAD_REQUEST),
+  ROADMAP_SERVICE_UNAVAILABLE(4302, "Roadmap service is temporarily unavailable", HttpStatus.SERVICE_UNAVAILABLE);
 
   ErrorCode(int code, String message, HttpStatusCode statusCode) {
     this.code = code;

@@ -17,6 +17,7 @@ import com.memap.storage.exception.AppException;
 import com.memap.storage.exception.ErrorCode;
 import com.memap.storage.grpc.client.RoadmapGrpcClient;
 import com.memap.storage.repository.FileMetadataRepository;
+import com.memap.storage.repository.UploadOperationRepository;
 import com.memap.storage.service.RoadmapStorageService;
 import com.memap.storage.storage.IStorageBackend;
 import java.io.ByteArrayInputStream;
@@ -40,6 +41,9 @@ class FileServiceImplRoadmapUploadTest {
   private FileMetadataRepository fileMetadataRepository;
 
   @Mock
+  private UploadOperationRepository uploadOperationRepository;
+
+  @Mock
   RoadmapStorageService roadmapStorageService;
 
   @Mock
@@ -60,7 +64,10 @@ class FileServiceImplRoadmapUploadTest {
 
   @BeforeEach
   void setUp() {
-    fileService = new FileServiceImpl(fileMetadataRepository, storageBackend, storageConfig, roadmapGrpcClient, roadmapStorageService);
+    fileService = new FileServiceImpl(fileMetadataRepository, storageBackend, storageConfig, roadmapGrpcClient, roadmapStorageService, uploadOperationRepository);
+    org.mockito.Mockito.lenient().when(roadmapStorageService.uploadRoadmapFile(any(), anyString(), anyString(), anyString(),
+        any(java.util.function.Consumer.class)))
+        .thenReturn("period-1");
     setUpAuthentication(USER_ID);
   }
 
@@ -145,7 +152,7 @@ class FileServiceImplRoadmapUploadTest {
 
   @Test
   void upload_shouldNotCallGrpcWhenNoRoadmapIdProvided() throws IOException {
-    MockMultipartFile file = buildFile("doc.pdf", "application/pdf", new byte[] { 1, 2, 3 });
+    MockMultipartFile file = buildFile("doc.png", "image/png", new byte[] { 1, 2, 3 });
 
     when(storageBackend.store(file)).thenReturn("/data/storage/files/doc.pdf");
     when(storageConfig.getDownloadUrlPrefix()).thenReturn("http://localhost:8081");
@@ -168,7 +175,8 @@ class FileServiceImplRoadmapUploadTest {
     };
     when(roadmapGrpcClient.validateRoadmapStorageContext(ROADMAP_ID, USER_ID))
         .thenReturn(allowedGrpcResponse(ROADMAP_ID, USER_ID, ROADMAP_OWNER_ID));
-    when(roadmapStorageService.uploadRoadmapFile(any(), anyString(), anyString(), anyString()))
+    when(roadmapStorageService.uploadRoadmapFile(any(), anyString(), anyString(), anyString(),
+        any(java.util.function.Consumer.class)))
         .thenReturn("period-1");
 
     assertThatThrownBy(() -> fileService.uploadForRoadmap(file, null, ROADMAP_ID, ASSET_TYPE))
@@ -179,6 +187,99 @@ class FileServiceImplRoadmapUploadTest {
     verify(roadmapStorageService).rollbackFailedRoadmapUpload(eq(3L), eq(ROADMAP_ID), eq(ROADMAP_OWNER_ID),
         eq("period-1"), anyString());
     verify(storageBackend, never()).store(any());
+  }
+
+  @Test
+  void invalidPdfShouldRollbackQuotaBeforeObjectOrMetadataIsCreated() throws IOException {
+    MockMultipartFile file = buildFile("broken.pdf", "application/pdf", new byte[]{1, 2, 3});
+    when(roadmapGrpcClient.validateRoadmapStorageContext(ROADMAP_ID, USER_ID))
+        .thenReturn(allowedGrpcResponse(ROADMAP_ID, USER_ID, ROADMAP_OWNER_ID));
+    when(roadmapStorageService.uploadRoadmapFile(any(), anyString(), anyString(), anyString(),
+        any(java.util.function.Consumer.class)))
+        .thenReturn("period-1");
+
+    assertThatThrownBy(() -> fileService.uploadForRoadmap(file, null, ROADMAP_ID, ASSET_TYPE))
+        .isInstanceOf(AppException.class)
+        .satisfies(ex -> assertThat(((AppException) ex).getErrorCode()).isEqualTo(ErrorCode.INVALID_PDF_DOCUMENT));
+
+    verify(roadmapStorageService).rollbackFailedRoadmapUpload(eq(file.getSize()), eq(ROADMAP_ID),
+        eq(ROADMAP_OWNER_ID), eq("period-1"), anyString());
+    verify(storageBackend, never()).store(any());
+    verify(fileMetadataRepository, never()).save(any());
+  }
+
+  @Test
+  void ambiguousCommitRetriesSameOperationAndKeepsObjectAndMetadataPending() throws IOException {
+    MockMultipartFile file = buildFile("photo.png", "image/png", new byte[] {1, 2, 3});
+    when(roadmapGrpcClient.validateRoadmapStorageContext(ROADMAP_ID, USER_ID))
+        .thenReturn(allowedGrpcResponse(ROADMAP_ID, USER_ID, ROADMAP_OWNER_ID));
+    when(storageBackend.store(file)).thenReturn("2026/12/unique.png");
+    when(fileMetadataRepository.save(any(FileMetadata.class)))
+        .thenReturn(savedEntity("file-pending", "unique.png", "photo.png", ROADMAP_ID, ROADMAP_OWNER_ID, ASSET_TYPE));
+    org.mockito.Mockito.doThrow(new IllegalStateException("timeout"))
+        .doThrow(new IllegalStateException("timeout again"))
+        .when(roadmapStorageService).commitRoadmapUpload(eq(ROADMAP_OWNER_ID), eq("period-1"), anyString(), eq(3L));
+
+    assertThatThrownBy(() -> fileService.uploadForRoadmap(file, null, ROADMAP_ID, ASSET_TYPE))
+        .isInstanceOf(AppException.class)
+        .satisfies(ex -> assertThat(((AppException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.STORAGE_BACKEND_UNAVAILABLE));
+
+    verify(roadmapStorageService, org.mockito.Mockito.times(2))
+        .commitRoadmapUpload(eq(ROADMAP_OWNER_ID), eq("period-1"), anyString(), eq(3L));
+    verify(storageBackend, never()).delete(anyString());
+    verify(fileMetadataRepository, never()).delete(any(FileMetadata.class));
+    ArgumentCaptor<com.memap.storage.entity.UploadOperation> operation =
+        ArgumentCaptor.forClass(com.memap.storage.entity.UploadOperation.class);
+    verify(uploadOperationRepository, org.mockito.Mockito.atLeastOnce()).save(operation.capture());
+    assertThat(operation.getAllValues()).extracting(com.memap.storage.entity.UploadOperation::getState)
+        .contains(com.memap.storage.entity.UploadOperation.State.COMMIT_PENDING);
+  }
+
+  @Test
+  void explicitQuotaCommitRejectionCompensatesOnlyThisUpload() throws IOException {
+    MockMultipartFile file = buildFile("photo.png", "image/png", new byte[] {1, 2, 3});
+    when(roadmapGrpcClient.validateRoadmapStorageContext(ROADMAP_ID, USER_ID))
+        .thenReturn(allowedGrpcResponse(ROADMAP_ID, USER_ID, ROADMAP_OWNER_ID));
+    when(storageBackend.store(file)).thenReturn("2026/12/unique.png");
+    when(fileMetadataRepository.save(any(FileMetadata.class)))
+        .thenReturn(savedEntity("file-rejected", "unique.png", "photo.png", ROADMAP_ID, ROADMAP_OWNER_ID, ASSET_TYPE));
+    org.mockito.Mockito.doThrow(new AppException(ErrorCode.STORAGE_LIMIT_EXCEEDED))
+        .when(roadmapStorageService).commitRoadmapUpload(eq(ROADMAP_OWNER_ID), eq("period-1"), anyString(), eq(3L));
+
+    assertThatThrownBy(() -> fileService.uploadForRoadmap(file, null, ROADMAP_ID, ASSET_TYPE))
+        .isInstanceOf(AppException.class)
+        .satisfies(ex -> assertThat(((AppException) ex).getErrorCode())
+            .isEqualTo(ErrorCode.STORAGE_LIMIT_EXCEEDED));
+
+    verify(storageBackend).delete("2026/12/unique.png");
+    verify(roadmapStorageService).rollbackFailedRoadmapUpload(eq(3L), eq(ROADMAP_ID), eq(ROADMAP_OWNER_ID),
+        eq("period-1"), anyString());
+  }
+
+  @Test
+  void failedMetadataAndQuotaCleanupKeepsOriginalErrorAndRecordsPendingCompensation() throws IOException {
+    MockMultipartFile file = buildFile("photo.png", "image/png", new byte[] {1, 2, 3});
+    when(roadmapGrpcClient.validateRoadmapStorageContext(ROADMAP_ID, USER_ID))
+        .thenReturn(allowedGrpcResponse(ROADMAP_ID, USER_ID, ROADMAP_OWNER_ID));
+    when(storageBackend.store(file)).thenReturn("2026/12/cleanup.png");
+    RuntimeException original = new IllegalStateException("metadata write failed");
+    when(fileMetadataRepository.save(any(FileMetadata.class))).thenThrow(original);
+    org.mockito.Mockito.doThrow(new IllegalStateException("object cleanup failed"))
+        .when(storageBackend).delete("2026/12/cleanup.png");
+    org.mockito.Mockito.doThrow(new IllegalStateException("quota release failed"))
+        .when(roadmapStorageService).rollbackFailedRoadmapUpload(eq(3L), eq(ROADMAP_ID), eq(ROADMAP_OWNER_ID),
+            eq("period-1"), anyString());
+
+    assertThatThrownBy(() -> fileService.uploadForRoadmap(file, null, ROADMAP_ID, ASSET_TYPE))
+        .isSameAs(original)
+        .satisfies(ex -> assertThat(ex.getSuppressed()).hasSize(2));
+
+    ArgumentCaptor<com.memap.storage.entity.UploadOperation> operation =
+        ArgumentCaptor.forClass(com.memap.storage.entity.UploadOperation.class);
+    verify(uploadOperationRepository, org.mockito.Mockito.atLeastOnce()).save(operation.capture());
+    assertThat(operation.getAllValues()).extracting(com.memap.storage.entity.UploadOperation::getState)
+        .contains(com.memap.storage.entity.UploadOperation.State.COMPENSATION_PENDING);
   }
 
   // -------------------------------------------------------------------------

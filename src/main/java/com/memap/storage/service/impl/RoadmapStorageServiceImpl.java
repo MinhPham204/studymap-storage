@@ -63,9 +63,16 @@ public class RoadmapStorageServiceImpl implements RoadmapStorageService {
 
     @Override
     public String uploadRoadmapFile(MultipartFile file, String roadmapId, String ownerId, String operationId) {
+        return uploadRoadmapFile(file, roadmapId, ownerId, operationId, ignored -> {});
+    }
+
+    @Override
+    public String uploadRoadmapFile(MultipartFile file, String roadmapId, String ownerId, String operationId,
+                                    java.util.function.Consumer<String> periodResolved) {
         Long fileSize = file.getSize();
         var entitlement = paymentServiceClient.getUploadEntitlement(ownerId);
         String periodId = entitlement.periodId() == null ? "legacy" : entitlement.periodId();
+        periodResolved.accept(periodId);
         long periodUsed = periodUsageRepository.findByOwnerIdAndPeriodId(ownerId, periodId)
                 .map(StoragePeriodUsage::getPeriodUploadedBytes).orElse(0L);
         if (periodUsed + fileSize > entitlement.uploadBytesPerPeriod()) {
@@ -110,10 +117,27 @@ public class RoadmapStorageServiceImpl implements RoadmapStorageService {
         try {
             paymentServiceClient.mutateUploadReservation(ownerId, entitlement.periodId(), operationId, "reserve", fileSize);
         } catch (RuntimeException failure) {
-            rollbackFailedRoadmapUpload(fileSize, roadmapId);
-            usage.setPeriodUploadedBytes(Math.max(0, usage.getPeriodUploadedBytes() - fileSize));
-            periodUsageRepository.save(usage);
-            throw failure;
+            if (failure instanceof AppException app && app.getErrorCode() == ErrorCode.STORAGE_LIMIT_EXCEEDED) {
+                rollbackFailedRoadmapUpload(fileSize, roadmapId);
+                usage.setPeriodUploadedBytes(Math.max(0, usage.getPeriodUploadedBytes() - fileSize));
+                periodUsageRepository.save(usage);
+                throw failure;
+            }
+            try {
+                paymentServiceClient.mutateUploadReservation(ownerId, entitlement.periodId(), operationId, "reserve", fileSize);
+                return periodId;
+            } catch (RuntimeException retryFailure) {
+                if (retryFailure != failure) failure.addSuppressed(retryFailure);
+                rollbackFailedRoadmapUpload(fileSize, roadmapId);
+                usage.setPeriodUploadedBytes(Math.max(0, usage.getPeriodUploadedBytes() - fileSize));
+                periodUsageRepository.save(usage);
+                try {
+                    paymentServiceClient.mutateUploadReservation(ownerId, entitlement.periodId(), operationId, "release", fileSize);
+                } catch (RuntimeException releaseFailure) {
+                    failure.addSuppressed(releaseFailure);
+                }
+                throw failure;
+            }
         }
         return periodId;
     }
@@ -142,6 +166,11 @@ public class RoadmapStorageServiceImpl implements RoadmapStorageService {
     @Override
     public void commitRoadmapUpload(String ownerId, String periodId, String operationId, long fileSize) {
         paymentServiceClient.mutateUploadReservation(ownerId, periodId, operationId, "commit", fileSize);
+    }
+
+    @Override
+    public void releaseRoadmapUpload(String ownerId, String periodId, String operationId, long fileSize) {
+        paymentServiceClient.mutateUploadReservation(ownerId, periodId, operationId, "release", fileSize);
     }
 
     @Override

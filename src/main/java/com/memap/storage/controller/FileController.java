@@ -90,14 +90,19 @@ public class FileController {
             @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId,
             Authentication authentication,
             @RequestParam(value = "attemptId", required = false) String attemptId,
+            @RequestParam(value = "submissionId", required = false) String submissionId,
             @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
         FileMetadata metadata = fileService.getFileMetadata(fileId);
-        authorizeFile(metadata, authentication, attemptId);
+        authorizeFile(metadata, authentication, attemptId, submissionId);
         return serve(metadata, "attachment", range, false);
     }
 
+    public ResponseEntity<Resource> download(String fileId, Authentication authentication, String attemptId, String range) {
+        return download(fileId, authentication, attemptId, null, range);
+    }
+
     public ResponseEntity<Resource> download(String fileId, Authentication authentication, String range) {
-        return download(fileId, authentication, null, range);
+        return download(fileId, authentication, null, null, range);
     }
 
     @GetMapping("/{fileId}/access")
@@ -111,14 +116,19 @@ public class FileController {
             @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId,
             Authentication authentication,
             @RequestParam(value = "attemptId", required = false) String attemptId,
+            @RequestParam(value = "submissionId", required = false) String submissionId,
             @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
         FileMetadata metadata = fileService.getFileMetadata(fileId);
-        authorizeFile(metadata, authentication, attemptId);
+        authorizeFile(metadata, authentication, attemptId, submissionId);
         return serve(metadata, "inline", range, true);
     }
 
+    public ResponseEntity<Resource> access(String fileId, Authentication authentication, String attemptId, String range) {
+        return access(fileId, authentication, attemptId, null, range);
+    }
+
     public ResponseEntity<Resource> access(String fileId, Authentication authentication, String range) {
-        return access(fileId, authentication, null, range);
+        return access(fileId, authentication, null, null, range);
     }
 
     @PostMapping("/{fileId}/media-cookie")
@@ -148,7 +158,10 @@ public class FileController {
             try {
                 ranges = HttpRange.parseRanges(rangeHeader);
             } catch (IllegalArgumentException invalid) {
-                ranges = List.of();
+                return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                        .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                        .header(HttpHeaders.CONTENT_RANGE, "bytes */" + size).build();
             }
         }
         ResponseEntity.BodyBuilder builder;
@@ -197,8 +210,10 @@ public class FileController {
     })
     public ResponseEntity<ApiResponse<FileInfoResponse>> getInfo(
             @Parameter(description = "File ID (UUID)", required = true, example = "550e8400-e29b-41d4-a716-446655440000") @PathVariable String fileId,
+            @RequestParam(value = "attemptId", required = false) String attemptId,
+            @RequestParam(value = "submissionId", required = false) String submissionId,
             Authentication authentication) {
-        authorizeFile(fileService.getFileMetadata(fileId), authentication);
+        authorizeFile(fileService.getFileMetadata(fileId), authentication, attemptId, submissionId);
         FileInfoResponse response = fileService.getInfo(fileId);
         ApiResponse<FileInfoResponse> body = ApiResponse.<FileInfoResponse>builder()
                 .result(response)
@@ -206,11 +221,22 @@ public class FileController {
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store").body(body);
     }
 
+    public ResponseEntity<ApiResponse<FileInfoResponse>> getInfo(String fileId, Authentication authentication) {
+        return getInfo(fileId, null, null, authentication);
+    }
+
     private void authorizeFile(FileMetadata metadata, Authentication authentication) {
         authorizeFile(metadata, authentication, null);
     }
 
     private void authorizeFile(FileMetadata metadata, Authentication authentication, String attemptId) {
+        authorizeFile(metadata, authentication, attemptId, null);
+    }
+
+    private void authorizeFile(FileMetadata metadata, Authentication authentication, String attemptId, String submissionId) {
+        if (StringUtils.hasText(attemptId) && StringUtils.hasText(submissionId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Only one evidence reference may be supplied");
+        }
         if (authentication != null && authentication.getPrincipal() instanceof org.springframework.security.oauth2.jwt.Jwt jwt
                 && "media".equals(jwt.getClaimAsString("purpose"))
                 && !metadata.getId().equals(jwt.getClaimAsString("file_id"))) {
@@ -218,12 +244,25 @@ public class FileController {
         }
         String userId = authentication == null || !authentication.isAuthenticated()
                 || "anonymousUser".equals(authentication.getPrincipal()) ? "" : authentication.getName();
-        if (!userId.isBlank() && userId.equals(metadata.getOwnerId())) return;
-        boolean attemptAuthorizationUnverified = false;
+        if ((StringUtils.hasText(attemptId) || StringUtils.hasText(submissionId)) && userId.isBlank())
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Evidence access requires authentication");
+        if (!userId.isBlank() && userId.equals(metadata.getOwnerId())
+                && !StringUtils.hasText(attemptId) && !StringUtils.hasText(submissionId)) return;
         if (StringUtils.hasText(attemptId) && !userId.isBlank()) {
             var attemptAccess = roadmapGrpcClient.canAccessQuizAttemptFile(attemptId, metadata.getId(), userId);
             if (attemptAccess != null && attemptAccess.getVerified() && attemptAccess.getAllowed()) return;
-            attemptAuthorizationUnverified = attemptAccess == null || !attemptAccess.getVerified();
+            if (attemptAccess == null || !attemptAccess.getVerified())
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "Quiz attempt authorization is temporarily unavailable");
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "File is outside the authorized Quiz attempt snapshot");
+        }
+        if (StringUtils.hasText(submissionId) && !userId.isBlank()) {
+            var submissionAccess = roadmapGrpcClient.canAccessAssignmentSubmissionFile(submissionId, metadata.getId(), userId);
+            if (submissionAccess != null && submissionAccess.getVerified() && submissionAccess.getAllowed()) return;
+            if (submissionAccess == null || !submissionAccess.getVerified())
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "Evidence authorization is temporarily unavailable");
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "File is outside the authorized submission snapshot");
         }
         List<String> roadmapIds = referenceRoadmapIds(metadata);
         boolean allowed;
@@ -237,10 +276,6 @@ public class FileController {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                         "File authorization service is temporarily unavailable");
             }
-            if (!allowed && attemptAuthorizationUnverified) {
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                        "Quiz attempt authorization is temporarily unavailable");
-            }
         } else {
             boolean verified = false;
             allowed = false;
@@ -251,7 +286,7 @@ public class FileController {
                     allowed |= reference.getAllowed();
                 }
             }
-            if (!allowed && (!verified || attemptAuthorizationUnverified)) {
+            if (!allowed && !verified) {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                         "File authorization service is temporarily unavailable");
             }
