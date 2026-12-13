@@ -55,7 +55,7 @@ public class PaymentServiceClient {
     }
 
     public void mutateUploadReservation(String ownerId, String periodId, String operationId, String action, long bytes) {
-        if (periodId == null || periodId.isBlank()) return;
+        if (periodId == null || periodId.isBlank() || "legacy".equals(periodId)) return;
         try {
             var response = restClient.post()
                     .uri("/api/v1/internal/subscriptions/periods/{periodId}/usage/{action}", periodId, action)

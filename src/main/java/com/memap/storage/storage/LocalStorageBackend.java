@@ -77,9 +77,10 @@ public class LocalStorageBackend implements IStorageBackend {
 
     String storedFilename = UUID.randomUUID().toString() + extension;
     String storagePath = year + "/" + month + "/" + storedFilename;
+    StorageObjectKey.validate(storagePath);
 
     try {
-      Path basePath = Paths.get(storageConfig.getLocal().getBaseDir());
+      Path basePath = Paths.get(storageConfig.getLocal().getBaseDir()).toAbsolutePath().normalize();
       Path targetDir = basePath.resolve(year).resolve(month);
 
       if (!Files.exists(targetDir)) {
@@ -100,8 +101,9 @@ public class LocalStorageBackend implements IStorageBackend {
 
   @Override
   public Resource load(String storagePath) {
+    StorageObjectKey.validate(storagePath);
     try {
-      Path basePath = Paths.get(storageConfig.getLocal().getBaseDir());
+      Path basePath = Paths.get(storageConfig.getLocal().getBaseDir()).toAbsolutePath().normalize();
       Path filePath = basePath.resolve(storagePath).normalize();
 
       // Security check: ensure path is within base directory
@@ -109,22 +111,25 @@ public class LocalStorageBackend implements IStorageBackend {
         throw new AppException(ErrorCode.FILE_NOT_FOUND);
       }
 
+      Files.readAttributes(filePath, BasicFileAttributes.class);
       Resource resource = new UrlResource(filePath.toUri());
-
-      if (resource.exists() && resource.isReadable()) {
-        return resource;
-      } else {
-        throw new AppException(ErrorCode.FILE_NOT_FOUND);
-      }
-
+      if (!resource.isReadable()) throw new AppException(ErrorCode.STORAGE_BACKEND_UNAVAILABLE);
+      return resource;
+    } catch (NoSuchFileException missing) {
+      throw new AppException(ErrorCode.FILE_NOT_FOUND);
+    } catch (java.nio.file.FileSystemException unavailable) {
+      throw new AppException(ErrorCode.STORAGE_BACKEND_UNAVAILABLE);
     } catch (MalformedURLException e) {
       log.error("Failed to load file: {}", storagePath, e);
-      throw new AppException(ErrorCode.FILE_NOT_FOUND);
+      throw new AppException(ErrorCode.STORAGE_ERROR);
+    } catch (IOException e) {
+      throw new AppException(ErrorCode.STORAGE_BACKEND_UNAVAILABLE);
     }
   }
 
   @Override
   public boolean exists(String storagePath) {
+    StorageObjectKey.validate(storagePath);
     Path basePath = Paths.get(storageConfig.getLocal().getBaseDir()).toAbsolutePath().normalize();
     Path filePath = basePath.resolve(storagePath).normalize();
     if (!filePath.startsWith(basePath)) throw new IllegalArgumentException("Storage path is outside the configured root");
@@ -139,9 +144,21 @@ public class LocalStorageBackend implements IStorageBackend {
   }
 
   @Override
+  public java.util.Set<String> listKeys() {
+    Path root = Paths.get(storageConfig.getLocal().getBaseDir()).toAbsolutePath().normalize();
+    try (var paths = Files.walk(root)) {
+      return paths.filter(Files::isRegularFile).map(root::relativize).map(Path::toString)
+          .map(path -> path.replace('\\', '/')).collect(java.util.stream.Collectors.toUnmodifiableSet());
+    } catch (IOException failure) {
+      throw new IllegalStateException("Local storage inventory is unavailable", failure);
+    }
+  }
+
+  @Override
   public boolean delete(String storagePath) {
+    StorageObjectKey.validate(storagePath);
     try {
-      Path basePath = Paths.get(storageConfig.getLocal().getBaseDir());
+      Path basePath = Paths.get(storageConfig.getLocal().getBaseDir()).toAbsolutePath().normalize();
       Path filePath = basePath.resolve(storagePath).normalize();
 
       // Security check: ensure path is within base directory
@@ -163,6 +180,14 @@ public class LocalStorageBackend implements IStorageBackend {
     } catch (IOException e) {
       log.error("Failed to delete file: {}", storagePath, e);
       return false;
+    }
+  }
+
+  @Override
+  public void checkAvailability() {
+    Path rootPath = Paths.get(storageConfig.getLocal().getBaseDir()).toAbsolutePath().normalize();
+    if (!Files.isDirectory(rootPath) || !Files.isReadable(rootPath) || !Files.isWritable(rootPath)) {
+      throw new IllegalStateException("Local storage is unavailable");
     }
   }
 }

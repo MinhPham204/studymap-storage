@@ -5,8 +5,10 @@ import com.memap.storage.exception.AppException;
 import com.memap.storage.exception.ErrorCode;
 import io.minio.BucketExistsArgs;
 import io.minio.GetObjectArgs;
+import io.minio.ListObjectsArgs;
 import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
+import io.minio.messages.Item;
 import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
 import io.minio.StatObjectArgs;
@@ -50,7 +52,29 @@ public class MinioStorageBackend implements IStorageBackend {
         log.info("MinIO bucket already exists: {}", bucketName);
       }
     } catch (Exception e) {
-      log.warn("Failed to initialize MinIO bucket '{}': {}", bucketName, e.getMessage());
+      try {
+        if (minioClient.bucketExists(BucketExistsArgs.builder().bucket(bucketName).build())) {
+          log.info("MinIO bucket '{}' is ready after concurrent initialization", bucketName);
+          return;
+        }
+      } catch (Exception verificationFailure) {
+        if (verificationFailure != e) e.addSuppressed(verificationFailure);
+      }
+      log.error("Failed to initialize MinIO bucket '{}': {}", bucketName, e.getMessage());
+      throw new AppException(ErrorCode.STORAGE_BACKEND_UNAVAILABLE);
+    }
+  }
+
+  @Override
+  public void checkAvailability() {
+    try {
+      if (!minioClient.bucketExists(BucketExistsArgs.builder().bucket(storageConfig.getMinio().getBucketName()).build())) {
+        throw new AppException(ErrorCode.STORAGE_BACKEND_UNAVAILABLE);
+      }
+    } catch (AppException failure) {
+      throw failure;
+    } catch (Exception failure) {
+      throw new AppException(ErrorCode.STORAGE_BACKEND_UNAVAILABLE);
     }
   }
 
@@ -74,6 +98,7 @@ public class MinioStorageBackend implements IStorageBackend {
     }
 
     String objectKey = year + "/" + month + "/" + UUID.randomUUID() + extension;
+    StorageObjectKey.validate(objectKey);
     String bucketName = storageConfig.getMinio().getBucketName();
 
     try (InputStream inputStream = file.getInputStream()) {
@@ -88,12 +113,13 @@ public class MinioStorageBackend implements IStorageBackend {
       return objectKey;
     } catch (Exception e) {
       log.error("Failed to upload file to MinIO: {}", originalFilename, e);
-      throw new AppException(ErrorCode.FILE_UPLOAD_FAILED);
+      throw new AppException(ErrorCode.STORAGE_BACKEND_UNAVAILABLE);
     }
   }
 
   @Override
   public Resource load(String storagePath) {
+    StorageObjectKey.validate(storagePath);
     String bucketName = storageConfig.getMinio().getBucketName();
     try {
       InputStream inputStream = minioClient.getObject(
@@ -103,19 +129,21 @@ public class MinioStorageBackend implements IStorageBackend {
               .build());
       return new InputStreamResource(inputStream);
     } catch (ErrorResponseException e) {
-      if ("NoSuchKey".equals(e.errorResponse().code())) {
+      if (isMissing(e)) {
         throw new AppException(ErrorCode.FILE_NOT_FOUND);
       }
       log.error("MinIO error loading file: {}", storagePath, e);
-      throw new AppException(ErrorCode.FILE_NOT_FOUND);
+      throw new AppException(ErrorCode.STORAGE_BACKEND_UNAVAILABLE);
     } catch (Exception e) {
       log.error("Failed to load file from MinIO: {}", storagePath, e);
-      throw new AppException(ErrorCode.FILE_NOT_FOUND);
+      throw new AppException(ErrorCode.STORAGE_BACKEND_UNAVAILABLE);
     }
   }
 
   @Override
   public Resource loadRange(String storagePath, long offset, long length) {
+    StorageObjectKey.validate(storagePath);
+    if (offset < 0 || length <= 0) throw new AppException(ErrorCode.FILE_NOT_FOUND);
     String bucketName = storageConfig.getMinio().getBucketName();
     try {
       InputStream inputStream = minioClient.getObject(
@@ -127,16 +155,18 @@ public class MinioStorageBackend implements IStorageBackend {
               .build());
       return new InputStreamResource(inputStream);
     } catch (ErrorResponseException e) {
+      if (isMissing(e)) throw new AppException(ErrorCode.FILE_NOT_FOUND);
       log.error("MinIO error loading range of file: {}", storagePath, e);
-      throw new AppException(ErrorCode.FILE_NOT_FOUND);
+      throw new AppException(ErrorCode.STORAGE_BACKEND_UNAVAILABLE);
     } catch (Exception e) {
       log.error("Failed to load range of file from MinIO: {}", storagePath, e);
-      throw new AppException(ErrorCode.FILE_NOT_FOUND);
+      throw new AppException(ErrorCode.STORAGE_BACKEND_UNAVAILABLE);
     }
   }
 
   @Override
   public boolean delete(String storagePath) {
+    StorageObjectKey.validate(storagePath);
     String bucketName = storageConfig.getMinio().getBucketName();
     try {
       minioClient.removeObject(
@@ -160,6 +190,7 @@ public class MinioStorageBackend implements IStorageBackend {
 
   @Override
   public boolean exists(String storagePath) {
+    StorageObjectKey.validate(storagePath);
     String bucketName = storageConfig.getMinio().getBucketName();
     try {
       minioClient.statObject(StatObjectArgs.builder().bucket(bucketName).object(storagePath).build());
@@ -171,5 +202,25 @@ public class MinioStorageBackend implements IStorageBackend {
     } catch (Exception failure) {
       throw new IllegalStateException("MinIO object presence could not be checked", failure);
     }
+  }
+
+  @Override
+  public java.util.Set<String> listKeys() {
+    java.util.Set<String> keys = new java.util.HashSet<>();
+    try {
+      for (var result : minioClient.listObjects(ListObjectsArgs.builder()
+          .bucket(storageConfig.getMinio().getBucketName()).recursive(true).build())) {
+        Item item = result.get();
+        keys.add(item.objectName());
+      }
+      return java.util.Set.copyOf(keys);
+    } catch (Exception failure) {
+      throw new IllegalStateException("MinIO inventory is unavailable", failure);
+    }
+  }
+
+  private boolean isMissing(ErrorResponseException error) {
+    String code = error.errorResponse() == null ? "" : error.errorResponse().code();
+    return "NoSuchKey".equals(code) || "NoSuchObject".equals(code);
   }
 }
