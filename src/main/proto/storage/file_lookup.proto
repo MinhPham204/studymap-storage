@@ -26,6 +26,7 @@ message GetFileInfoResponse {
   bool found = 8;
   string owner_id = 9;
   int64 video_duration_millis = 10;
+  int32 pdf_page_count = 11;
 }
 
 message GetFileInfosRequest {
@@ -42,6 +43,7 @@ message FileInfoData {
   string created_at = 7;
   string owner_id = 8;
   int64 video_duration_millis = 9;
+  int32 pdf_page_count = 10;
 }
 
 message GetFileInfosResponse {

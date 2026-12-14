@@ -35,6 +35,9 @@ public class FileMetadata {
   /** Server-extracted MP4 movie duration; null means video tracking is unsupported. */
   Long videoDurationMillis;
 
+  /** Server-extracted PDF page count; null means this upload is not a trackable PDF. */
+  Integer pdfPageCount;
+
   Long size;
 
   String md5Checksum;

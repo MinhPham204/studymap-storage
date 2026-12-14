@@ -11,6 +11,13 @@ public interface RoadmapStorageService {
     List<RoadmapStorage> findAllByOwnerId(String ownerId);
     void updateStorageQuota(Long maxStorageCapacity, String ownerId);
     String uploadRoadmapFile(MultipartFile file, String roadmapId, String ownerId, String operationId);
+    default String uploadRoadmapFile(MultipartFile file, String roadmapId, String ownerId, String operationId,
+                                    java.util.function.Consumer<String> periodResolved) {
+        String periodId = uploadRoadmapFile(file, roadmapId, ownerId, operationId);
+        periodResolved.accept(periodId);
+        return periodId;
+    }
+    void releaseRoadmapUpload(String ownerId, String periodId, String operationId, long fileSize);
     void rollbackFailedRoadmapUpload(long fileSize, String roadmapId);
     void rollbackFailedRoadmapUpload(long fileSize, String roadmapId, String ownerId, String periodId, String operationId);
     void commitRoadmapUpload(String ownerId, String periodId, String operationId, long fileSize);

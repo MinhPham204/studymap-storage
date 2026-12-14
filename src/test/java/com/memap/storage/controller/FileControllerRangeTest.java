@@ -72,15 +72,15 @@ class FileControllerRangeTest {
         assertThat(response.getBody()).isNull();
         verify(files, never()).downloadRange(anyString(), anyLong(), anyLong());
     }
-    @Test void noRangeOrAnInvalidRangeKeepsTheWholeFile() throws Exception {
+    @Test void noRangeKeepsTheWholeFileAndMalformedRangeReturns416() throws Exception {
         var whole = controller.access("f1", owner, null);
         assertThat(whole.getStatusCode().value()).isEqualTo(200);
         assertThat(whole.getHeaders().getFirst("Content-Length")).isEqualTo("10");
         assertThat(whole.getHeaders().getFirst("Content-MD5")).isEqualTo("abc");
         assertThat(whole.getHeaders().getFirst("Accept-Ranges")).isEqualTo("bytes");
         assertThat(text(whole)).isEqualTo("0123456789");
-        assertThat(controller.access("f1", owner, "items=1-2").getStatusCode().value()).isEqualTo(200);
-        assertThat(controller.access("f1", owner, "bytes=abc").getStatusCode().value()).isEqualTo(200);
+        assertThat(controller.access("f1", owner, "items=1-2").getStatusCode().value()).isEqualTo(416);
+        assertThat(controller.access("f1", owner, "bytes=abc").getStatusCode().value()).isEqualTo(416);
     }
     @Test void onlyInlineAccessIsMarkedNosniff() {
         assertThat(controller.access("f1", owner, null).getHeaders().getFirst("X-Content-Type-Options")).isEqualTo("nosniff");

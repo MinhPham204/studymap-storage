@@ -41,7 +41,8 @@ public interface IStorageBackend {
       }
       return new org.springframework.core.io.InputStreamResource(new RangeInputStream(input, length));
     } catch (java.io.IOException e) {
-      throw new com.memap.storage.exception.AppException(com.memap.storage.exception.ErrorCode.FILE_NOT_FOUND);
+      throw new com.memap.storage.exception.AppException(
+          com.memap.storage.exception.ErrorCode.STORAGE_BACKEND_UNAVAILABLE);
     }
   }
 
@@ -87,9 +88,18 @@ public interface IStorageBackend {
   /** Checks object presence without opening or modifying the stored bytes. */
   boolean exists(String storagePath);
 
+  /** Enumerates relative keys for read-only integrity inventory. */
+  default java.util.Set<String> listKeys() {
+    throw new UnsupportedOperationException("Storage inventory is not supported by this backend");
+  }
+
   /**
    * Initialize the storage backend.
    * Called on application startup to ensure storage is ready.
    */
   void init();
+
+  /** Performs a non-mutating check against the backend selected by configuration. */
+  default void checkAvailability() {
+  }
 }
