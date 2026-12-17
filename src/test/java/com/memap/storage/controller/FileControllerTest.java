@@ -47,7 +47,8 @@ class FileControllerTest {
 
         assertThatThrownBy(() -> ReflectionTestUtils.invokeMethod(controller, "authorizeFile", metadata,
                 authenticatedStudent()))
-                .isInstanceOf(ResponseStatusException.class);
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("403");
     }
 
     @Test
