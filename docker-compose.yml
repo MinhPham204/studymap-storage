@@ -9,6 +9,7 @@ services:
     environment:
       STORAGE_MONGO_URI: mongodb://mongodb:27017/storage-db?directConnection=true
       STORAGE_MINIO_ENDPOINT: http://minio:9000
+      APP_STORAGE_BACKEND: minio
     networks:
       - memap-network
 

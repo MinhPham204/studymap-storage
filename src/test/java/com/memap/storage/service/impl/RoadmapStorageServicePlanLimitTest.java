@@ -110,4 +110,25 @@ class RoadmapStorageServicePlanLimitTest {
         org.assertj.core.api.Assertions.assertThat(existing.getPeriodUploadedBytes()).isEqualTo(5L);
         verify(payment).mutateUploadReservation("owner-1", "current-period", "op-new-period", "reserve", 5L);
     }
+
+    @Test
+    void transientReservationFailureRetriesWithSameIdempotencyKey() {
+        RoadmapStorage existing = RoadmapStorage.builder().roadmapId("roadmap-1").ownerId("owner-1")
+                .usedStorage(0L).totalStoredBytes(0L).periodUploadedBytes(0L).fileCount(0).build();
+        when(payment.getUploadEntitlement("owner-1")).thenReturn(new UploadEntitlement("period-1", 100L));
+        when(repository.findAllByOwnerId("owner-1")).thenReturn(java.util.List.of(existing));
+        when(repository.findByRoadmapId("roadmap-1")).thenReturn(Optional.of(existing));
+        when(repository.save(any())).thenAnswer(call -> call.getArgument(0));
+        when(periodUsage.findByOwnerIdAndPeriodId("owner-1", "period-1")).thenReturn(Optional.empty());
+        when(periodUsage.save(any())).thenAnswer(call -> call.getArgument(0));
+        doThrow(new IllegalStateException("request timeout")).doNothing()
+                .when(payment).mutateUploadReservation("owner-1", "period-1", "op-retry", "reserve", 5L);
+
+        org.assertj.core.api.Assertions.assertThat(service.uploadRoadmapFile(
+                new MockMultipartFile("file", "new.txt", "text/plain", new byte[]{1, 2, 3, 4, 5}),
+                "roadmap-1", "owner-1", "op-retry")).isEqualTo("period-1");
+
+        verify(payment, times(2)).mutateUploadReservation("owner-1", "period-1", "op-retry", "reserve", 5L);
+        org.assertj.core.api.Assertions.assertThat(existing.getUsedStorage()).isEqualTo(5L);
+    }
 }

@@ -8,8 +8,10 @@ import com.memap.grpc.storage.GetFileInfosRequest;
 import com.memap.grpc.storage.GetFileInfosResponse;
 import com.memap.storage.dto.response.FileInfoResponse;
 import com.memap.storage.exception.AppException;
+import com.memap.storage.exception.ErrorCode;
 import com.memap.storage.service.IFileService;
 import io.grpc.stub.StreamObserver;
+import io.grpc.Status;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import net.devh.boot.grpc.server.service.GrpcService;
@@ -47,23 +49,26 @@ public class FileGrpcService extends FileLookupServiceGrpc.FileLookupServiceImpl
             .setCreatedAt(fileInfo.getCreatedAt() != null ? fileInfo.getCreatedAt().toString() : "")
             .setOwnerId(defaultString(fileService.getFileMetadata(fileId).getOwnerId()));
         responseBuilder.setVideoDurationMillis(fileInfo.getVideoDurationMillis() == null ? 0L : fileInfo.getVideoDurationMillis());
+        responseBuilder.setPdfPageCount(fileInfo.getPdfPageCount() == null ? 0 : fileInfo.getPdfPageCount());
       }
 
       responseObserver.onNext(responseBuilder.build());
       responseObserver.onCompleted();
     } catch (AppException exception) {
-      responseObserver.onNext(GetFileInfoResponse.newBuilder()
-          .setFileId(fileId != null ? fileId : "")
-          .setFound(false)
-          .build());
-      responseObserver.onCompleted();
+      if (exception.getErrorCode() == ErrorCode.FILE_NOT_FOUND) {
+        responseObserver.onNext(GetFileInfoResponse.newBuilder()
+            .setFileId(fileId != null ? fileId : "")
+            .setFound(false)
+            .build());
+        responseObserver.onCompleted();
+      } else {
+        Status status = grpcStatus(exception.getErrorCode());
+        log.warn("gRPC GetFileInfo rejected fileId={} status={} errorCode={}", fileId, status.getCode(), exception.getErrorCode());
+        responseObserver.onError(status.withDescription(exception.getErrorCode().name()).asRuntimeException());
+      }
     } catch (Exception exception) {
       log.error("Error fetching file info for fileId {}: {}", fileId, exception.getMessage(), exception);
-      responseObserver.onNext(GetFileInfoResponse.newBuilder()
-          .setFileId(fileId != null ? fileId : "")
-          .setFound(false)
-          .build());
-      responseObserver.onCompleted();
+      responseObserver.onError(Status.INTERNAL.withDescription("File metadata lookup failed").withCause(exception).asRuntimeException());
     }
   }
 
@@ -86,8 +91,7 @@ public class FileGrpcService extends FileLookupServiceGrpc.FileLookupServiceImpl
       responseObserver.onCompleted();
     } catch (Exception exception) {
       log.error("Error fetching batch file info: {}", exception.getMessage(), exception);
-      responseObserver.onNext(GetFileInfosResponse.newBuilder().build());
-      responseObserver.onCompleted();
+      responseObserver.onError(Status.INTERNAL.withDescription("Batch file metadata lookup failed").withCause(exception).asRuntimeException());
     }
   }
 
@@ -104,10 +108,25 @@ public class FileGrpcService extends FileLookupServiceGrpc.FileLookupServiceImpl
           .setCreatedAt(fileInfo.getCreatedAt() != null ? fileInfo.getCreatedAt().toString() : "")
           .setOwnerId(defaultString(fileService.getFileMetadata(fileId).getOwnerId()))
           .setVideoDurationMillis(fileInfo.getVideoDurationMillis() == null ? 0L : fileInfo.getVideoDurationMillis())
+          .setPdfPageCount(fileInfo.getPdfPageCount() == null ? 0 : fileInfo.getPdfPageCount())
           .build());
     } catch (AppException exception) {
-      log.debug("File metadata not found for fileId {}", fileId);
+      if (exception.getErrorCode() == ErrorCode.FILE_NOT_FOUND) {
+        log.debug("File metadata not found for fileId {}", fileId);
+        return;
+      }
+      throw exception;
     }
+  }
+
+  private Status grpcStatus(ErrorCode errorCode) {
+    return switch (errorCode) {
+      case UNAUTHENTICATED, TOKEN_EXPIRED, INVALID_TOKEN -> Status.UNAUTHENTICATED;
+      case ACCESS_DENIED, FORBIDDEN, INSUFFICIENT_PERMISSIONS -> Status.PERMISSION_DENIED;
+      case STORAGE_BACKEND_UNAVAILABLE, ROADMAP_SERVICE_UNAVAILABLE -> Status.UNAVAILABLE;
+      case FILE_NOT_FOUND -> Status.NOT_FOUND;
+      default -> Status.INTERNAL;
+    };
   }
 
   private String defaultString(String value) {

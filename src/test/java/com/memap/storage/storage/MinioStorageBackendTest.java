@@ -77,11 +77,12 @@ class MinioStorageBackendTest {
   }
 
   @Test
-  void init_doesNotThrow_whenMinioIsUnreachable() throws Exception {
+  void init_fails_whenMinioIsUnreachable() throws Exception {
     when(minioClient.bucketExists(any(BucketExistsArgs.class))).thenThrow(new RuntimeException("connection refused"));
 
-    // should not propagate
-    backend.init();
+    assertThatThrownBy(() -> backend.init())
+        .isInstanceOf(AppException.class)
+        .satisfies(e -> assertThat(((AppException) e).getErrorCode()).isEqualTo(ErrorCode.STORAGE_BACKEND_UNAVAILABLE));
   }
 
   // ── store() ─────────────────────────────────────────────────────────────
@@ -107,14 +108,14 @@ class MinioStorageBackendTest {
   }
 
   @Test
-  void store_throwsFileUploadFailed_whenMinioThrows() throws Exception {
+  void store_throwsBackendUnavailable_whenMinioThrows() throws Exception {
     MockMultipartFile file = new MockMultipartFile(
         "file", "doc.pdf", "application/pdf", "data".getBytes());
     doThrow(new RuntimeException("minio error")).when(minioClient).putObject(any(PutObjectArgs.class));
 
     assertThatThrownBy(() -> backend.store(file))
         .isInstanceOf(AppException.class)
-        .satisfies(ex -> assertThat(((AppException) ex).getErrorCode()).isEqualTo(ErrorCode.FILE_UPLOAD_FAILED));
+        .satisfies(ex -> assertThat(((AppException) ex).getErrorCode()).isEqualTo(ErrorCode.STORAGE_BACKEND_UNAVAILABLE));
   }
 
   // ── load() ──────────────────────────────────────────────────────────────
@@ -139,6 +140,16 @@ class MinioStorageBackendTest {
     assertThatThrownBy(() -> backend.load("2024/01/missing.jpg"))
         .isInstanceOf(AppException.class)
         .satisfies(e -> assertThat(((AppException) e).getErrorCode()).isEqualTo(ErrorCode.FILE_NOT_FOUND));
+  }
+
+  @Test
+  void load_mapsMinioServiceFailureToUnavailableInsteadOfMissing() throws Exception {
+    when(minioClient.getObject(any(GetObjectArgs.class))).thenThrow(new RuntimeException("service unavailable"));
+
+    assertThatThrownBy(() -> backend.load("2026/12/private.pdf"))
+        .isInstanceOf(AppException.class)
+        .satisfies(e -> assertThat(((AppException) e).getErrorCode())
+            .isEqualTo(ErrorCode.STORAGE_BACKEND_UNAVAILABLE));
   }
 
   // ── delete() ────────────────────────────────────────────────────────────

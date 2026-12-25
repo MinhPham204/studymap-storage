@@ -33,6 +33,8 @@ public class FileInfoResponse {
 
   Long videoDurationMillis;
 
+  Integer pdfPageCount;
+
   @Schema(description = "File size in bytes", example = "1048576")
   Long size;
 

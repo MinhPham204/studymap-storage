@@ -6,6 +6,7 @@ import com.memap.storage.dto.response.FileInfoResponse;
 import com.memap.storage.dto.response.FileUploadResponse;
 import com.memap.storage.entity.FileMetadata;
 import com.memap.storage.entity.RoadmapStorage;
+import com.memap.storage.entity.UploadOperation;
 import com.memap.storage.exception.AppException;
 import com.memap.storage.exception.ErrorCode;
 import com.memap.storage.grpc.client.RoadmapGrpcClient;
@@ -13,12 +14,14 @@ import com.memap.storage.model.RoadmapStorageUsageItem;
 import com.memap.storage.model.RoadmapStorageUsageSummary;
 import com.memap.storage.repository.FileMetadataRepository;
 import com.memap.storage.repository.RoadmapStorageRepository;
+import com.memap.storage.repository.UploadOperationRepository;
 import com.memap.storage.service.CommunityUploadPolicy;
 import com.memap.storage.service.IFileService;
 import com.memap.storage.service.RoadmapStorageService;
 import com.memap.storage.storage.IStorageBackend;
 import com.memap.storage.util.ChecksumUtil;
 import com.memap.storage.util.Mp4DurationReader;
+import com.memap.storage.util.PdfPageCountReader;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
@@ -47,6 +50,7 @@ public class FileServiceImpl implements IFileService {
   StorageConfig storageConfig;
   RoadmapGrpcClient roadmapGrpcClient;
   RoadmapStorageService roadmapStorageService;
+  UploadOperationRepository uploadOperationRepository;
 
   @Override
   public FileUploadResponse upload(MultipartFile file, String customName) {
@@ -87,11 +91,6 @@ public class FileServiceImpl implements IFileService {
       roadmapOwnerId = StringUtils.hasText(grpcResponse.getRoadmapOwnerId())
           ? grpcResponse.getRoadmapOwnerId()
           : null;
-      if(roadmapOwnerId != null) {
-        // update roadmap storage
-        reservedPeriodId = roadmapStorageService.uploadRoadmapFile(file, normalizedRoadmapId, roadmapOwnerId,
-            quotaOperationId);
-      }
     }
 
     String originalName = StringUtils.hasText(customName)
@@ -99,7 +98,32 @@ public class FileServiceImpl implements IFileService {
         : (file.getOriginalFilename() != null ? file.getOriginalFilename() : "unknown");
 
     String storagePath = null;
+    FileMetadata savedMetadata = null;
+    boolean quotaReserved = false;
+    boolean commitUncertain = false;
+    UploadOperation operation = new UploadOperation();
+    operation.setId(quotaOperationId);
+    operation.setOwnerId(currentUserId);
+    operation.setRoadmapId(normalizedRoadmapId);
+    operation.setRoadmapOwnerId(roadmapOwnerId);
+    operation.setSize(file.getSize());
+    operation.setState(UploadOperation.State.STARTED);
+    saveOperation(operation);
     try {
+    if (normalizedRoadmapId != null && roadmapOwnerId != null) {
+      reservedPeriodId = roadmapStorageService.uploadRoadmapFile(file, normalizedRoadmapId, roadmapOwnerId,
+          quotaOperationId, period -> {
+            operation.setPeriodId(period);
+            saveOperation(operation);
+          });
+      if (!StringUtils.hasText(reservedPeriodId)) {
+        throw new IllegalStateException("Quota reservation returned no period identifier");
+      }
+      quotaReserved = true;
+      operation.setPeriodId(reservedPeriodId);
+      operation.setState(UploadOperation.State.RESERVED);
+      saveOperation(operation);
+    }
     String md5Checksum;
     try {
       md5Checksum = ChecksumUtil.computeMd5(file.getInputStream());
@@ -116,7 +140,12 @@ public class FileServiceImpl implements IFileService {
       }
     }
 
+    Integer pdfPageCount = PdfPageCountReader.readPageCountIfPdf(file, originalName);
+
     storagePath = storageBackend.store(file);
+    operation.setStoragePath(storagePath);
+    operation.setState(UploadOperation.State.OBJECT_STORED);
+    saveOperation(operation);
     String storedFilename = storagePath.substring(storagePath.lastIndexOf('/') + 1);
 
     FileMetadata metadata = new FileMetadata();
@@ -124,6 +153,7 @@ public class FileServiceImpl implements IFileService {
     metadata.setOriginalName(originalName);
     metadata.setContentType(file.getContentType() != null ? file.getContentType() : "application/octet-stream");
     metadata.setVideoDurationMillis(videoDurationMillis);
+    metadata.setPdfPageCount(pdfPageCount);
     metadata.setSize(file.getSize());
     metadata.setMd5Checksum(md5Checksum);
     metadata.setStoragePath(storagePath);
@@ -133,9 +163,40 @@ public class FileServiceImpl implements IFileService {
     metadata.setRoadmapAssetType(normalizedRoadmapAssetType);
 
     FileMetadata saved = fileMetadataRepository.save(metadata);
-    if (normalizedRoadmapId != null && roadmapOwnerId != null && reservedPeriodId != null) {
-      roadmapStorageService.commitRoadmapUpload(roadmapOwnerId, reservedPeriodId, quotaOperationId, file.getSize());
+    savedMetadata = saved;
+    operation.setFileId(saved.getId());
+    operation.setState(UploadOperation.State.METADATA_SAVED);
+    saveOperation(operation);
+    boolean quotaPeriodAvailable = StringUtils.hasText(reservedPeriodId) && !"legacy".equals(reservedPeriodId);
+    if (normalizedRoadmapId != null && roadmapOwnerId != null && quotaPeriodAvailable) {
+      operation.setState(UploadOperation.State.COMMIT_PENDING);
+      saveOperation(operation);
+      commitUncertain = true;
+      try {
+        roadmapStorageService.commitRoadmapUpload(roadmapOwnerId, reservedPeriodId, quotaOperationId, file.getSize());
+      } catch (RuntimeException firstFailure) {
+        if (firstFailure instanceof AppException app && app.getErrorCode() == ErrorCode.STORAGE_LIMIT_EXCEEDED) {
+          commitUncertain = false;
+          throw firstFailure;
+        }
+        try {
+          roadmapStorageService.commitRoadmapUpload(roadmapOwnerId, reservedPeriodId, quotaOperationId, file.getSize());
+        } catch (RuntimeException retryFailure) {
+          firstFailure.addSuppressed(retryFailure);
+          operation.setState(UploadOperation.State.COMMIT_PENDING);
+          operation.setLastFailure(retryFailure.getClass().getSimpleName());
+          saveOperation(operation);
+          throw new AppException(ErrorCode.STORAGE_BACKEND_UNAVAILABLE);
+        }
+      }
     }
+    if (normalizedRoadmapId != null && roadmapOwnerId != null && quotaPeriodAvailable) {
+      commitUncertain = true;
+    }
+    operation.setState(UploadOperation.State.COMPLETED);
+    operation.setLastFailure(null);
+    saveOperation(operation);
+    commitUncertain = false;
 
     String downloadUrl = buildDownloadUrl(saved.getId());
     log.info("File uploaded: {} (original name: {}) by user: {}. Download URL: {}",
@@ -147,22 +208,57 @@ public class FileServiceImpl implements IFileService {
         .originalName(saved.getOriginalName())
         .contentType(saved.getContentType())
         .videoDurationMillis(saved.getVideoDurationMillis())
+        .pdfPageCount(saved.getPdfPageCount())
         .size(saved.getSize())
         .md5Checksum(saved.getMd5Checksum())
         .downloadUrl(downloadUrl)
         .createdAt(saved.getCreatedAt())
         .build();
     } catch (RuntimeException failure) {
-      if (storagePath != null) {
-        try { storageBackend.delete(storagePath); } catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+      if (commitUncertain) throw failure;
+      if (!quotaReserved && normalizedRoadmapId != null && roadmapOwnerId != null
+          && !(failure instanceof AppException app && app.getErrorCode() == ErrorCode.STORAGE_LIMIT_EXCEEDED)) {
+        operation.setState(UploadOperation.State.RESERVATION_PENDING);
+        operation.setLastFailure(failure.getClass().getSimpleName());
+        try { saveOperation(operation); } catch (RuntimeException recordFailure) { failure.addSuppressed(recordFailure); }
+        throw failure;
       }
-      if (normalizedRoadmapId != null && roadmapOwnerId != null) {
+      boolean cleanupSucceeded = true;
+      if (savedMetadata != null) {
+        try {
+          FileMetadata persisted = fileMetadataRepository.findById(savedMetadata.getId()).orElse(null);
+          if (persisted != null && java.util.Objects.equals(persisted.getStoragePath(), storagePath)
+              && java.util.Objects.equals(persisted.getOwnerId(), currentUserId)) {
+            fileMetadataRepository.delete(persisted);
+          }
+        } catch (RuntimeException cleanupFailure) {
+          cleanupSucceeded = false;
+          failure.addSuppressed(cleanupFailure);
+        }
+      }
+      if (storagePath != null) {
+        try {
+          if (!storageBackend.delete(storagePath) && storageBackend.exists(storagePath)) cleanupSucceeded = false;
+        } catch (RuntimeException cleanupFailure) {
+          cleanupSucceeded = false;
+          failure.addSuppressed(cleanupFailure);
+        }
+      }
+      if (quotaReserved && normalizedRoadmapId != null && roadmapOwnerId != null) {
         try { roadmapStorageService.rollbackFailedRoadmapUpload(file.getSize(), normalizedRoadmapId,
             roadmapOwnerId, reservedPeriodId, quotaOperationId); }
-        catch (RuntimeException rollbackFailure) { failure.addSuppressed(rollbackFailure); }
+        catch (RuntimeException rollbackFailure) { cleanupSucceeded = false; failure.addSuppressed(rollbackFailure); }
       }
+      operation.setState(cleanupSucceeded ? UploadOperation.State.COMPENSATED : UploadOperation.State.COMPENSATION_PENDING);
+      operation.setLastFailure(failure.getClass().getSimpleName());
+      try { saveOperation(operation); } catch (RuntimeException recordFailure) { failure.addSuppressed(recordFailure); }
       throw failure;
     }
+  }
+
+  private void saveOperation(UploadOperation operation) {
+    operation.setUpdatedAt(new java.util.Date());
+    uploadOperationRepository.save(operation);
   }
 
   @Override
@@ -336,6 +432,7 @@ public class FileServiceImpl implements IFileService {
         .originalName(metadata.getOriginalName())
         .contentType(metadata.getContentType())
         .videoDurationMillis(metadata.getVideoDurationMillis())
+        .pdfPageCount(metadata.getPdfPageCount())
         .size(metadata.getSize())
         .md5Checksum(metadata.getMd5Checksum())
         .downloadUrl(buildDownloadUrl(metadata.getId()))

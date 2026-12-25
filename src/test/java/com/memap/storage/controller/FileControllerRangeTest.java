@@ -23,6 +23,8 @@ import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.server.ResponseStatusException;
 
 /** add-community-reply-images-and-post-clips task 1.6: 206/416, headers and authorization before any byte. */
@@ -70,15 +72,15 @@ class FileControllerRangeTest {
         assertThat(response.getBody()).isNull();
         verify(files, never()).downloadRange(anyString(), anyLong(), anyLong());
     }
-    @Test void noRangeOrAnInvalidRangeKeepsTheWholeFile() throws Exception {
+    @Test void noRangeKeepsTheWholeFileAndMalformedRangeReturns416() throws Exception {
         var whole = controller.access("f1", owner, null);
         assertThat(whole.getStatusCode().value()).isEqualTo(200);
         assertThat(whole.getHeaders().getFirst("Content-Length")).isEqualTo("10");
         assertThat(whole.getHeaders().getFirst("Content-MD5")).isEqualTo("abc");
         assertThat(whole.getHeaders().getFirst("Accept-Ranges")).isEqualTo("bytes");
         assertThat(text(whole)).isEqualTo("0123456789");
-        assertThat(controller.access("f1", owner, "items=1-2").getStatusCode().value()).isEqualTo(200);
-        assertThat(controller.access("f1", owner, "bytes=abc").getStatusCode().value()).isEqualTo(200);
+        assertThat(controller.access("f1", owner, "items=1-2").getStatusCode().value()).isEqualTo(416);
+        assertThat(controller.access("f1", owner, "bytes=abc").getStatusCode().value()).isEqualTo(416);
     }
     @Test void onlyInlineAccessIsMarkedNosniff() {
         assertThat(controller.access("f1", owner, null).getHeaders().getFirst("X-Content-Type-Options")).isEqualTo("nosniff");
@@ -93,6 +95,17 @@ class FileControllerRangeTest {
         var intruder = new UsernamePasswordAuthenticationToken("intruder", "n/a", List.of());
         assertThatThrownBy(() -> controller.access("f1", intruder, "bytes=0-1")).isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> controller.download("f1", intruder, "bytes=0-1")).isInstanceOf(ResponseStatusException.class);
+        verify(files, never()).downloadRange(anyString(), anyLong(), anyLong());
+        verify(files, never()).download(anyString());
+    }
+
+    @Test void fileScopedMediaIdentityCannotReadAnotherFileRange() {
+        Jwt media = Jwt.withTokenValue("media")
+                .header("alg", "HS256").subject("owner")
+                .claim("purpose", "media").claim("file_id", "f2").build();
+        var authentication = new JwtAuthenticationToken(media);
+        assertThatThrownBy(() -> controller.access("f1", authentication, "bytes=0-1"))
+                .isInstanceOf(ResponseStatusException.class);
         verify(files, never()).downloadRange(anyString(), anyLong(), anyLong());
         verify(files, never()).download(anyString());
     }

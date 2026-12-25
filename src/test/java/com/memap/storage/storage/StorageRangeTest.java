@@ -1,6 +1,7 @@
 package com.memap.storage.storage;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -37,6 +38,39 @@ class StorageRangeTest {
         assertThat(read(LOCAL_LIKE.loadRange("p", 2, 3))).isEqualTo("234");
         assertThat(read(LOCAL_LIKE.loadRange("p", 0, 10))).isEqualTo("0123456789");
         assertThat(read(LOCAL_LIKE.loadRange("p", 9, 1))).isEqualTo("9");
+    }
+
+    @Test void defaultRangeMapsReadFailureToBackendUnavailable() {
+        IStorageBackend broken = new IStorageBackend() {
+            public String store(MultipartFile file) { return "p"; }
+            public Resource load(String path) {
+                return new Resource() {
+                    public boolean exists() { return true; }
+                    public boolean isReadable() { return true; }
+                    public boolean isOpen() { return false; }
+                    public boolean isFile() { return false; }
+                    public java.net.URL getURL() { throw new UnsupportedOperationException(); }
+                    public java.net.URI getURI() { throw new UnsupportedOperationException(); }
+                    public java.io.File getFile() { throw new UnsupportedOperationException(); }
+                    public long contentLength() { return 0; }
+                    public long lastModified() { return 0; }
+                    public Resource createRelative(String relativePath) { return this; }
+                    public String getFilename() { return "file"; }
+                    public String getDescription() { return "broken"; }
+                    public java.io.InputStream getInputStream() throws java.io.IOException {
+                        throw new java.io.IOException("read failed");
+                    }
+                };
+            }
+            public boolean delete(String path) { return false; }
+            public boolean exists(String path) { return false; }
+            public void init() { }
+        };
+
+        assertThatThrownBy(() -> broken.loadRange("2026/12/a.bin", 0, 1))
+            .isInstanceOf(com.memap.storage.exception.AppException.class)
+            .satisfies(error -> assertThat(((com.memap.storage.exception.AppException) error).getErrorCode())
+                .isEqualTo(com.memap.storage.exception.ErrorCode.STORAGE_BACKEND_UNAVAILABLE));
     }
 
     @Test void minioRangeAsksTheServerForOnlyThatSlice() throws Exception {

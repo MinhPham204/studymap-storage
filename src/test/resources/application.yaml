@@ -1,4 +1,13 @@
 spring:
+  rabbitmq:
+    listener:
+      simple:
+      # Không khởi động consumer khi test context, để test không phụ thuộc broker RabbitMQ.
+        auto-startup: false
+  autoconfigure:
+    exclude:
+      # Dùng MongoDB cục bộ (database test_storage) thay cho MongoDB nhúng, vì flapdoodle cần tải binary mongod.
+      - de.flapdoodle.embed.mongo.spring.autoconfigure.EmbeddedMongoAutoConfiguration
   data:
     mongodb:
       uri: mongodb://localhost:27017/test_storage
@@ -17,6 +26,7 @@ server:
 app:
   storage:
     backend: local
+    internal-api-key: test-internal-key
     download-url-prefix: http://localhost:0/storage
     local:
       base-dir: /tmp/test-storage
@@ -27,3 +37,11 @@ grpc:
       address: static://localhost:9999
       negotiationType: PLAINTEXT
       deadline: 5000
+
+open:
+  api:
+    title: Storage service
+    version: 1.0.0
+    description: Storage service API
+    serverUrl: http://localhost:8090/storage
+    serverName: storage service
